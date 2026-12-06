@@ -1,0 +1,18 @@
+# Tiers are a starting proposal (brief section 6); tune in M3.
+provider: openai
+batch_concurrency: 4
+tiers:
+  small:  {model: gpt-6-luna,      fallback: mid,    timeout_s: 60,  max_tokens: 8000}
+  mid:    {model: gpt-6.1-terra,   fallback: strong, timeout_s: 120, max_tokens: 12000}
+  strong: {model: gpt-6.1-sol,     fallback: null,   timeout_s: 300, max_tokens: 16000}
+steps:
+  classify_node_role: small
+  extract_terms_from_node: small
+  tag_node_with_concepts: small
+  propose_canonical_names: mid
+  classify_group_relation: mid
+  verify_relationship_reasoning: mid
+  detect_potential_conflicts: mid
+  discover_authority_model: strong
+  classify_pair: strong
+  extract_conditions: strong

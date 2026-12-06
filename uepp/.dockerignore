@@ -1,0 +1,5 @@
+.env
+.venv
+var
+tests
+**/__pycache__

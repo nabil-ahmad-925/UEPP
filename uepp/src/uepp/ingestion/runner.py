@@ -1,0 +1,186 @@
+"""Runs the stages in order.
+
+run_ingestion -> run_stage -> run_<name>_stage -> process_<name>, then store_<name>
+
+The result, the gaps and stage_done are saved in one transaction, so a failed run resumes at that stage.
+Stage 1 (register) happens at upload, in services/document_service.py.
+"""
+import uuid
+
+from sqlalchemy.orm import Session
+
+from uepp.repositories.documents import select_document
+from uepp.repositories.gaps import save_gaps
+from uepp.repositories.models import IngestionRun
+from uepp.repositories.runs import (
+    select_run, update_run_claim, update_run_failed, update_run_released, update_stage_done,
+)
+from uepp.core.errors import Conflict, NotFound
+from uepp.core.ids import make_id
+from uepp.core.logging import get_logger, timed
+from uepp.core.tenant import Scope, ownership
+from uepp.core.tracing import traceable
+from uepp.ingestion.context import Services, StageContext
+from uepp.ingestion.stages.stage2_segment import process_segment, store_segment
+from uepp.ingestion.stages.stage3a_concepts import process_concepts, store_concepts
+from uepp.ingestion.stages.stage3b_tag import process_tags, store_tags
+from uepp.ingestion.stages.stage3c_queue import process_queue
+from uepp.ingestion.stages.stage4_pairs import process_pairs, store_pairs
+from uepp.ingestion.stages.stage5_relationships import process_relationships, store_relationships
+from uepp.ingestion.stages.stage6_finalize import process_finalize
+from uepp.schemas.enums import RunStatus, Stage
+
+log = get_logger(__name__)
+
+def remaining_stages(stage_done: str | None) -> list[Stage]:
+    """The stages after the last one that was completed."""
+    done = Stage(stage_done) if stage_done else Stage.REGISTER
+    stages = list(Stage)
+    return stages[stages.index(done) + 1 :]
+
+
+@traceable
+def run_ingestion(services: Services, scope: Scope, run_id: str, *, force: bool = False,
+                  stop_after: str | None = None) -> IngestionRun:
+    """Run or resume a document from the first stage not yet done."""
+    run = get_run(services, scope, run_id)
+    if run.status == RunStatus.COMPLETE:
+        return run 
+
+    run = claim_run(services, run, force)
+    document = get_document(services, run)
+    for stage in remaining_stages(run.stage_done):
+        run_stage(StageContext(services, document, run, stage))
+        if stage == stop_after:
+            release_run(services, run)
+            break
+    return get_run(services, scope, run_id)
+
+
+def get_run(services: Services, scope: Scope, run_id: str) -> IngestionRun:
+    with services.db.session() as session:
+        run = select_run(session, scope, run_id)
+    if not run:
+        raise NotFound("Run not found")
+    return run
+
+
+def claim_run(services: Services, run: IngestionRun, force: bool) -> IngestionRun:
+    """Mark the run as ours, so that no other worker processes it at the same time."""
+    token = uuid.uuid4().hex
+    stale_minutes = services.config.ingestion["run"]["stale_after_minutes"]
+    with services.db.session() as session:
+        claimed = update_run_claim(session, run.tenant_id, run.run_id, token, stale_minutes, force)
+    if not claimed:
+        raise Conflict("The run is already in progress")
+    return claimed
+
+
+def get_document(services: Services, run: IngestionRun) -> dict:
+    with services.db.session() as session:
+        return select_document(session, Scope(run.tenant_id), run.document_id)
+
+
+def release_run(services: Services, run: IngestionRun) -> None:
+    with services.db.session() as session:
+        update_run_released(session, run.tenant_id, run.run_id, run.claim_token)
+
+
+def run_stage(ctx: StageContext) -> None:
+    """Run one stage, and record the failure if it raises."""
+    try:
+        log.info("run %s: stage %s", ctx.run.run_id, ctx.stage)
+        if ctx.stage == Stage.SEGMENT:
+            run_segment_stage(ctx)
+        elif ctx.stage == Stage.CONCEPTS:
+            run_concepts_stage(ctx)
+        elif ctx.stage == Stage.TAG:
+            run_tag_stage(ctx)
+        elif ctx.stage == Stage.QUEUE:
+            run_queue_stage(ctx)
+        elif ctx.stage == Stage.PAIRS:
+            run_pairs_stage(ctx)
+        elif ctx.stage == Stage.RELATIONSHIPS:
+            run_relationships_stage(ctx)
+        elif ctx.stage == Stage.FINALIZE:
+            run_finalize_stage(ctx)
+    except Exception as exc:
+        log.exception("run %s failed at stage %s", ctx.run.run_id, ctx.stage)
+        mark_failed(ctx, exc)
+        raise
+
+
+def run_segment_stage(ctx: StageContext) -> None:
+    with timed(log, "run_segment_stage (whole stage)"):
+        result = process_segment(ctx)
+        with ctx.services.db.session() as session:
+            store_segment(session, ctx, result)
+            finish_stage(session, ctx)
+
+
+def run_concepts_stage(ctx: StageContext) -> None:
+    result = process_concepts(ctx)
+    with ctx.services.db.session() as session:
+        store_concepts(session, ctx, result)
+        finish_stage(session, ctx)
+
+
+def run_tag_stage(ctx: StageContext) -> None:
+    result = process_tags(ctx)
+    with ctx.services.db.session() as session:
+        store_tags(session, ctx, result)
+        finish_stage(session, ctx)
+
+
+def run_queue_stage(ctx: StageContext) -> None:
+    process_queue(ctx)
+    with ctx.services.db.session() as session:
+        finish_stage(session, ctx)
+
+
+def run_pairs_stage(ctx: StageContext) -> None:
+    rows = process_pairs(ctx)
+    with ctx.services.db.session() as session:
+        store_pairs(session, ctx, rows)
+        finish_stage(session, ctx)
+
+
+def run_relationships_stage(ctx: StageContext) -> None:
+    result = process_relationships(ctx)
+    with ctx.services.db.session() as session:
+        store_relationships(session, ctx, result)
+        finish_stage(session, ctx)
+
+
+def run_finalize_stage(ctx: StageContext) -> None:
+    process_finalize(ctx)
+    with ctx.services.db.session() as session:
+        finish_stage(session, ctx)
+
+
+def finish_stage(session: Session, ctx: StageContext) -> None:
+    """Called inside the stage's transaction, after its rows are written."""
+    store_gaps(session, ctx)
+    mark_stage_done(session, ctx)
+
+
+def store_gaps(session: Session, ctx: StageContext) -> None:
+    run_id, document = ctx.run.run_id, ctx.document
+    rows = [{
+        "gap_id": make_id(run_id, g.kind, g.step if g.kind == "invalid_ai_output" else "", g.subject_id),
+        **ownership(document), "document_id": document["document_id"],
+        "stage": g.stage, "step": g.step, "kind": g.kind, "subject_id": g.subject_id, "detail": g.detail,
+    } for g in ctx.gaps]
+    save_gaps(session, ctx.tenant, rows, update=False)
+
+
+def mark_stage_done(session: Session, ctx: StageContext) -> None:
+    status = RunStatus.COMPLETE if ctx.stage == Stage.FINALIZE else RunStatus.RUNNING
+    if not update_stage_done(session, ctx.tenant, ctx.run.run_id, ctx.run.claim_token, ctx.stage, status):
+        raise Conflict("The run was taken over by another worker")
+
+
+def mark_failed(ctx: StageContext, exc: Exception) -> None:
+    error = f"{type(exc).__name__}: {exc}"
+    with ctx.services.db.session() as session:
+        update_run_failed(session, ctx.tenant, ctx.run.run_id, ctx.run.claim_token, ctx.stage, error)

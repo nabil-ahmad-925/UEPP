@@ -1,0 +1,76 @@
+# Generic document conventions. No manual-specific section numbers belong here or in code.
+run:
+  stale_after_minutes: 180
+layout:
+  header_zone: 0.08              # fraction of page height
+  footer_zone: 0.08
+  edition_pages: 5
+  paragraph_gap_ratio: 0.8       # new paragraph when the line gap exceeds this x font size
+  heading_max_chars: 120
+  footnote_max_gap: 60           # points below a table
+underline:
+  max_above_baseline: 0.5
+  max_below_bbox: 2.5
+  x_tolerance: 3.0
+  run_gap_ratio: 1.5
+grid:
+  tolerance: 2.0
+  max_rule_thickness: 1.6
+# Open item: exact list of repair types.
+repairs:
+  - ligature
+  - soft_hyphen
+  - control_char
+  - line_break_hyphen
+  - line_join
+  - nbsp
+  - collapse_space
+  - trim
+modal_words:
+  - shall not
+  - shall
+  - must not
+  - must
+  - should not
+  - should
+  - may not
+  - may
+  - is not to be
+  - are not to be
+  - is to be
+  - are to be
+  - is required
+  - are required
+  - will
+  - cannot
+  - can
+classification:
+  emphasis_fraction: 0.5
+  subject_match_min: 0.6         # share of a row subject that must appear near the clause
+  distinct_match_min: 0.5        # share of the distinguishing words that settles between rows
+  context_window: 6              # earlier clauses of the section used to match a row subject
+  stopwords: [a, an, and, are, at, be, by, for, from, in, is, of, on, or, the, to, with]
+authority:
+  cue_pattern: '(?i)\b(boldface|bold type|underlin\w*|standards?|mandatory|advisory|permissive|shall|should)\b'
+  front_pages: 8
+  rows_per_table: 5
+  max_chars: 120000
+# Wording that itself states a relationship type (V5 F01). Anything else is at most an inference.
+# EXPLICIT_REFERENCE is recorded by code from the written pointer and needs no cue.
+relationship_cues:
+  DEFINES: '(?i)\b((?<!this )(?<!that )(?<!by )means|(is|are) defined (as|to)|definition of)\b'
+  DEPENDS_ON: '(?i)\b(depend(s|ent)? (on|upon)|based (on|upon)|determined (by|from)|(is|as) a function of)\b'
+  APPLIES_TO: '(?i)\b(appl(y|ies) (only )?to|(is|are) applicable to|does not apply to|shall apply to)\b'
+  CONDITION_FOR: '(?i)\b(only (if|when|where)|provided that|on (the )?condition that|as a condition (of|for))\b'
+  EXCEPTION_TO: '(?i)\b(except|exceptions? (to|is|are)|unless|notwithstanding)\b'
+  MODIFIES_OR_LIMITS: '(?i)\b(modif(y|ies|ied)|(is|are) limited to|limited to|(this|which) limits|restrict(s|ed to)|in lieu of|supersed(es|ed|ing))\b'
+  QUALIFIED_BY: '(?i)\b(subject to|qualified by|except that|provided that)\b'
+  PROVIDES_METHOD: '(?i)\b((method|procedure|formula|equation) (for|to|of)\b|(calculated|computed) (using|by|from|as|with)\b)'
+  CLASSIFIED_AS: '(?i)\b(classified as|categori[sz]ed as|designated as|considered (to be )?an?)\b'
+  GOVERNED_BY: '(?i)\b(shall govern|governs\b|(is|are|be) governed by|controlled by|shall (comply|conform) (with|to)|shall be in accordance with)'
+  HAS_SUBTYPE: '(?i)\b(types? of|consists? of|categories of|subdivided into)\b'
+  DISTINCT_FROM: '(?i)\b(distinct from|different from|not the same as|as opposed to|differs? from|not to be confused with)\b'
+# Wording that needs an engineering determination (V5 F02).
+judgment_pattern: '(?i)\b((where|when|if|as) (practical|practicable|feasible|appropriate|warranted)|to the extent (practical|practicable|feasible|possible)|engineering judge?ment|(deemed|considered) (necessary|appropriate)|case[- ]by[- ]case)\b'
+condition_types: [APPLIES_TO, CONDITION_FOR, EXCEPTION_TO, MODIFIES_OR_LIMITS, QUALIFIED_BY]
+chain_types: [CLASSIFIED_AS, DEPENDS_ON, CONDITION_FOR, EXCEPTION_TO, MODIFIES_OR_LIMITS, QUALIFIED_BY, GOVERNED_BY, PROVIDES_METHOD]

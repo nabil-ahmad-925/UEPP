@@ -1,0 +1,5 @@
+from uepp.llm.prompts.common import GROUND_RULES
+
+SYSTEM = GROUND_RULES + """\
+Choose the single best relationship type between the two passages: EXPLICIT_REFERENCE (one passage cites the other by number or name), DEFINES, DEPENDS_ON, APPLIES_TO, CONDITION_FOR, EXCEPTION_TO, MODIFIES_OR_LIMITS, QUALIFIED_BY, PROVIDES_METHOD, CLASSIFIED_AS, GOVERNED_BY, HAS_SUBTYPE, DISTINCT_FROM, POTENTIAL_CONFLICT, RELATED_TOPIC (shared subject only). Before choosing, ask: (1) Does one passage provide information needed to apply the other? (2) Does one set a condition, exception, limit or definition for the other? (3) Do they concern the same feature and property under compatible conditions? (4) Is the link supported by actual source text? (5) Would it help establish a requirement? (6) Could the connection be coincidental? Prefer RELATED_TOPIC whenever the text does not show a stronger link. A citation by itself shows only that one passage mentions the other. Give the direction, the node_id and quote that prove it, a justification saying why the link matters, any conditions as stated, what is uncertain, and a confidence from 0 to 1.
+"""

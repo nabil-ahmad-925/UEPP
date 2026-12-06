@@ -1,0 +1,78 @@
+"""Cases shaped like T19, on constructed data. The real T19 needs UEPP's manuals."""
+from uepp.config.settings import AppConfig
+from uepp.services.classification_service import check_authority_model, classify_requirement
+
+CONFIG = AppConfig().ingestion
+
+
+def node(node_id, text, section, *, kind="paragraph", bold=False, underline=False, table=None, heading=""):
+    spans = [{"start": 0, "end": len(text), "bold": bold, "underline": underline}] if bold or underline else []
+    cells = []
+    if kind == "table_row":
+        split = text.index(" | ")
+        cells = [{"start": 0, "end": split}, {"start": split + 3, "end": len(text)}]
+    return {"node_id": node_id, "clean_text": text, "section_number": section, "kind": kind, "table_label": table,
+            "formatting": spans, "cells": cells, "section_path": [{"number": section, "title": heading}]}
+
+
+def method(kind, name, table=None, formatting="none", words=()):
+    return {"type": kind, "requirement_class": name, "table_label": table, "formatting": formatting,
+            "words": list(words), "source_location": "rules", "source_quote": "-"}
+
+
+MODEL = {"status": "RESOLVED", "unresolved_reason": None, "methods": [
+    method("table", "boldface", "A", "bold"), method("table", "underlined", "B", "underline"),
+    method("words", "underlined", words=["should"]), method("words", "boldface", words=["shall"])]}
+ROWS = [
+    node("a1", "203.1 | Local Facilities", None, kind="table_row", table="A"),
+    node("b1", "203.1 | Local Facilities", None, kind="table_row", table="B"),
+]
+
+
+def classify(clause_node, rows=ROWS, model=MODEL):
+    found = classify_requirement([*rows, clause_node], model, CONFIG["classification"], CONFIG["modal_words"])
+    return check_authority_model(found, model)
+
+
+def test_same_subject_rows_are_told_apart_by_formatting():
+    for flag, expected, row in (("bold", "boldface", "a1"), ("underline", "underlined", "b1")):
+        result = classify(node("n", "Local facilities shall use it.", "203.1", **{flag: True}))[0]
+        assert (result["requirement_class"], result["matched_row_node_id"]) == (expected, row)
+
+
+def test_modal_word_alone_never_assigns_a_formatted_class():
+    for sentence in ("Local facilities should use it.", "Local facilities shall use it."):
+        result = classify(node("n", sentence, "203.1"))[0]
+        assert result["class_status"] == "UNRESOLVED" and result["requirement_class"] is None
+
+
+def test_conflicting_rows_are_unresolved():
+    model = {**MODEL, "methods": [method("table", "one", "A"), method("table", "two", "B")]}
+    result = classify(node("n", "Local facilities shall use it.", "203.1"), model=model)[0]
+    assert result["class_status"] == "UNRESOLVED" and "conflicting" in result["unresolved_reason"]
+
+
+def test_formatting_mismatch_is_unresolved():
+    result = classify(node("n", "Local facilities shall use it.", "203.1", underline=True), rows=ROWS[:1])[0]
+    assert result["class_status"] == "UNRESOLVED" and "mismatch" in result["unresolved_reason"]
+
+
+def test_subject_selects_between_rows_of_one_index():
+    rows = [node("a", "504.3 | Ramp lane width", None, kind="table_row", table="A"),
+            node("b", "504.3 | Ramp metering storage", None, kind="table_row", table="B")]
+    result = classify(node("n", "Ramp metering storage should be provided.", "504.3", underline=True), rows)[0]
+    assert result["matched_row_node_id"] == "b"
+
+
+def test_word_list_manual():
+    model = {"status": "RESOLVED", "methods": [method("words", "required", words=["shall"]),
+                                              method("words", "optional", words=["may"])]}
+    assert classify(node("n", "Staff shall file it.", "2-1"), [], model)[0]["requirement_class"] == "required"
+    mixed = classify(node("n", "Staff shall file it and may copy it.", "2-1"), [], model)[0]
+    assert mixed["class_status"] == "UNRESOLVED"
+
+
+def test_unresolved_model_never_guesses():
+    model = {"status": "UNRESOLVED", "unresolved_reason": "no rules stated", "methods": []}
+    result = classify(node("n", "Layers shall be named.", "1.1"), [], model)[0]
+    assert result["class_status"] == "UNRESOLVED" and "no rules stated" in result["unresolved_reason"]

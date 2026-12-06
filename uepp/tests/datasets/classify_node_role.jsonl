@@ -1,0 +1,2 @@
+{"inputs": {"node_id": "s1", "kind": "paragraph", "text": "A widget means any removable fitting.", "section_path": [], "table": null, "table_header": []}, "outputs": {"node_id": "s1", "role": "definition"}}
+{"inputs": {"node_id": "s2", "kind": "paragraph", "text": "The cover shall be bolted at each corner.", "section_path": [], "table": null, "table_header": []}, "outputs": {"node_id": "s2", "role": "requirement"}}

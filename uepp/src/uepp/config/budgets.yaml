@@ -1,0 +1,29 @@
+# Starting values only (open item: tune on tests). Search budgets arrive with brief 2.
+pairs:
+  max_pairs_per_document: 2000
+  max_pairs_per_node: 12
+  max_nodes_per_concept: 40      # concepts shared by more nodes than this give no pair signal
+  max_nodes_per_section: 25      # per section, for the same-section and parent-child signals
+  similarity_top_k: 5
+  similarity_min: 0.55
+  min_score: 1.0
+  weights:
+    explicit_reference: 5.0
+    shared_concept: 2.0
+    requirement_class: 1.0
+    structure: 1.5
+    similarity: 1.0
+conflicts:
+  max_pairs: 300
+concepts:
+  fuzzy_group_ratio: 0.92
+  max_relation_pairs: 500
+  max_registry_per_node: 60
+  max_quotes_per_group: 8
+  qa_min_evidence: 2
+  qa_max_aliases: 6
+verification:
+  other_passages: 4             # other linked passages shown to the reasoning check
+chains:
+  max_length: 5
+  max_chains: 2000

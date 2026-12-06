@@ -1,0 +1,5 @@
+.DS_Store
+.ruff_cache/
+.pytest_cache/
+*.log
+tsconfig.tsbuildinfo

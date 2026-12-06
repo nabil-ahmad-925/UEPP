@@ -1,0 +1,248 @@
+"""Stage 2: segment into nodes, classify requirements, build indexes (steps 5 to 18)."""
+from dataclasses import dataclass
+
+from sqlalchemy.orm import Session
+
+from uepp.repositories.clauses import save_authority_models, save_clauses
+from uepp.repositories.nodes import save_nodes, save_pages, save_repairs, update_bm25_synced, update_embeddings
+from uepp.core.ids import make_id, sha256_bytes
+from uepp.core.logging import get_logger, timed
+from uepp.core.tenant import ownership
+from uepp.ingestion.chains import classify_node_role, discover_authority_model
+from uepp.ingestion.context import StageContext
+from uepp.schemas.enums import AuthorityStatus, ExtractionMethod, GapKind, NodeKind, Step
+from uepp.schemas.ingestion import NodeDraft, Page
+from uepp.schemas.rows import AuthorityModelRow, ClauseRow, PageRow, RepairRow, SourceNodeRow
+from uepp.services import classification_service as classification
+from uepp.services import index_service
+from uepp.services.analysis_service import analysis_level
+from uepp.services.pdf_service import extract_pages
+from uepp.services.segmentation_service import build_nodes
+from uepp.services.text_service import (
+    cell_spans, explicit_references, modal_words, repair_text, style_spans, text_of,
+)
+
+log = get_logger(__name__)
+
+
+@dataclass
+class SegmentResult:
+    pages: list[dict]
+    nodes: list[dict]
+    repairs: list[dict]
+    clauses: list[dict]
+    authority: dict
+    embeddings: list[tuple[str, list[float]]]
+
+
+def process_segment(ctx: StageContext) -> SegmentResult:
+    with timed(log, "process_segment (all steps)"):
+        with timed(log, "  1 read_pdf"):
+            pages = read_pdf(ctx)
+        with timed(log, "  2 build_page_rows"):
+            page_rows = build_page_rows(ctx, pages)
+        with timed(log, "  3 build_node_rows (nodes and repairs)"):
+            nodes, repairs = build_node_rows(ctx, pages)
+        with timed(log, "  4 add_section_details"):
+            add_section_details(ctx, nodes)
+        with timed(log, "  5 add_roles (AI)"):
+            add_roles(ctx, nodes)
+
+        with timed(log, "  6 discover_authority (AI)"):
+            authority = discover_authority(ctx, nodes)
+        with timed(log, "  7 classify_clauses"):
+            clauses = classify_clauses(ctx, nodes, authority)
+        with timed(log, "  8 cross_check_clauses"):
+            cross_check = cross_check_clauses(ctx, clauses)
+
+        with timed(log, "  9 build_clause_rows"):
+            clause_rows = build_clause_rows(ctx, clauses)
+        with timed(log, " 10 build_authority_row"):
+            authority_row = build_authority_row(ctx, authority, cross_check)
+        with timed(log, " 11 build_embeddings"):
+            embeddings = index_service.build_embeddings(ctx.services, nodes)
+
+        return SegmentResult(
+            pages=page_rows,
+            nodes=nodes,
+            repairs=repairs,
+            clauses=clause_rows,
+            authority=authority_row,
+            embeddings=embeddings,
+        )
+
+
+def store_segment(session: Session, ctx: StageContext, result: SegmentResult) -> None:
+    tenant = ctx.tenant
+    save_pages(session, tenant, result.pages)
+    save_nodes(session, tenant, result.nodes)
+    save_repairs(session, tenant, result.repairs)
+    save_clauses(session, tenant, result.clauses)
+    save_authority_models(session, tenant, [result.authority])
+    update_embeddings(session, tenant, ctx.services.embedder.name, result.embeddings)
+    # Written last: if ParadeDB fails, this transaction rolls back and the run resumes here.
+    index_service.build_bm25_index(ctx.services, tenant, result.nodes)
+    update_bm25_synced(session, tenant, [n["node_id"] for n in result.nodes])
+
+
+def document_columns(ctx: StageContext) -> dict:
+    """The columns every stage 2 row shares."""
+    document = ctx.document
+    return {**ownership(document), "document_id": document["document_id"], "edition": document["edition"]}
+
+
+# --- Pages ---
+
+def read_pdf(ctx: StageContext) -> list[Page]:
+    data = ctx.services.storage.load(ctx.document["storage_path"])
+    return extract_pages(data, ctx.config.ingestion)
+
+
+def build_page_rows(ctx: StageContext, pages: list[Page]) -> list[dict]:
+    rows = []
+    for page in pages:
+        has_text = bool(page.raw_text.strip())
+        rows.append(PageRow(
+            page_id=make_id(ctx.document["document_id"], "page", page.pdf_page), **document_columns(ctx),
+            pdf_page=page.pdf_page, printed_page=page.printed_page, revision_date=page.revision_date,
+            raw_text=page.raw_text.replace("\x00", ""),
+            extraction_method=ExtractionMethod.PYMUPDF_TEXT_LAYER if has_text else ExtractionMethod.NONE,
+        ).model_dump())
+        record_page_gaps(ctx, page)
+    return rows
+
+
+def record_page_gaps(ctx: StageContext, page: Page) -> None:
+    has_text = bool(page.raw_text.strip())
+    if has_text and not page.revision_date:
+        ctx.gap(Step.EXTRACT_PAGE_DATES, GapKind.PAGE_WITHOUT_DATE, f"page:{page.pdf_page}",
+                f"PDF page {page.pdf_page} has text and no revision date")
+    if not has_text:
+        ctx.gap(Step.EXTRACT_PAGES_READING_ORDER, GapKind.PAGE_WITHOUT_TEXT, f"page:{page.pdf_page}",
+                "no text layer; the page may be an image")
+
+
+# --- Nodes ---
+
+def build_node_rows(ctx: StageContext, pages: list[Page]) -> tuple[list[dict], list[dict]]:
+    """Split the pages into nodes. Returns the nodes and the log of text repairs."""
+    drafts, structure_gaps = build_nodes(pages, ctx.config.ingestion)
+    ctx.gaps.extend(structure_gaps)
+    if not drafts:
+        raise RuntimeError("no text nodes were found in the document")
+
+    node_ids = {draft.ordinal: make_id(ctx.document["document_id"], "node", draft.ordinal) for draft in drafts}
+    nodes, repairs = [], []
+    for draft in drafts:
+        cleaned_chars, repair_log = repair_text(draft.chars, ctx.config.ingestion["repairs"])
+        clean_text = text_of(cleaned_chars)
+        if not clean_text:
+            continue
+        nodes.append(build_node_row(ctx, draft, cleaned_chars, node_ids))
+        repairs += build_repair_rows(ctx, node_ids[draft.ordinal], repair_log)
+    return nodes, repairs
+
+
+def build_node_row(ctx: StageContext, draft: NodeDraft, cleaned_chars: list, node_ids: dict[int, str]) -> dict:
+    clean_text = text_of(cleaned_chars)
+    return SourceNodeRow(
+        node_id=node_ids[draft.ordinal], **document_columns(ctx), doc_hash=ctx.document["sha256"],
+        ordinal=draft.ordinal, kind=draft.kind, pdf_page=draft.pdf_page, printed_page=draft.printed_page,
+        bbox=[round(v, 2) for v in draft.bbox], section_number=draft.section_number,
+        section_path=draft.section_path, table_label=draft.table_label, header_context=draft.header_context,
+        footnote_ids=[node_ids[ordinal] for ordinal in draft.footnote_ordinals],
+        cells=cell_spans(cleaned_chars, draft.cell_headers),
+        raw_text=text_of(draft.chars).replace("\x00", " "), clean_text=clean_text,
+        formatting=style_spans(cleaned_chars), revision_date=draft.revision_date,
+        modal_words=modal_words(clean_text, ctx.config.ingestion["modal_words"]),
+        explicit_references=explicit_references(clean_text),
+    ).model_dump()
+
+
+def build_repair_rows(ctx: StageContext, node_id: str, repair_log: list[dict]) -> list[dict]:
+    return [
+        RepairRow(repair_id=make_id(node_id, "repair", repair["seq"]), node_id=node_id,
+                  **document_columns(ctx), **repair).model_dump()
+        for repair in repair_log
+    ]
+
+
+def add_section_details(ctx: StageContext, nodes: list[dict]) -> None:
+    """Fill the columns that can only be known once every node exists."""
+    section_texts: dict[str, list[str]] = {}
+    for node in nodes:
+        section_texts.setdefault(section_key(node), []).append(node["raw_text"])
+
+    for node in nodes:
+        section_text = "\n".join(section_texts[section_key(node)])
+        node["section_text_hash"] = sha256_bytes(section_text.encode())
+        node["analysis_level"] = analysis_level(node["section_number"], ctx.run.full_sections)
+        node["row_key"] = table_row_key(node)
+
+
+def section_key(node: dict) -> str:
+    return node["section_number"] or node["node_id"]
+
+
+def table_row_key(node: dict) -> str | None:
+    """The first cell of a table row."""
+    if node["kind"] != NodeKind.TABLE_ROW or not node["cells"]:
+        return None
+    first = node["cells"][0]
+    return node["clean_text"][first["start"] : first["end"]]
+
+
+# --- AI: node roles and the authority model ---
+
+def add_roles(ctx: StageContext, nodes: list[dict]) -> None:
+    # Headings carry no statement, so they are not sent for role classification.
+    payloads = [classification.role_payload(n) for n in nodes if n["kind"] != NodeKind.HEADING]
+    results = ctx.ask_ai(classify_node_role.STEP, payloads, "node_id")
+    roles = {r.output.node_id: r.output.role for r in results if r.output}
+    for node in nodes:
+        node["role"] = roles.get(node["node_id"])
+
+
+def discover_authority(ctx: StageContext, nodes: list[dict]) -> dict:
+    """Ask the model how this manual marks which statements are binding."""
+    payload = classification.authority_payload(ctx.document, nodes, ctx.config.ingestion["authority"])
+    result = ctx.ask_ai(discover_authority_model.STEP, [payload], "document_id")[0]
+    if result.output:
+        authority = result.output.model_dump(include={"methods", "order_of_use", "status", "unresolved_reason"})
+    else:
+        authority = {"methods": [], "order_of_use": [], "status": AuthorityStatus.UNRESOLVED,
+                     "unresolved_reason": "authority model discovery returned no valid output"}
+    if authority["status"] == AuthorityStatus.UNRESOLVED:
+        ctx.gap(Step.DISCOVER_AUTHORITY_MODEL, GapKind.AUTHORITY_MODEL_UNRESOLVED,
+                ctx.document["document_id"], authority["unresolved_reason"])
+    return authority
+
+
+# --- Clauses (code rules, no AI) ---
+
+def classify_clauses(ctx: StageContext, nodes: list[dict], authority: dict) -> list[dict]:
+    config = ctx.config.ingestion
+    clauses = classification.classify_requirement(nodes, authority, config["classification"], config["modal_words"])
+    return classification.check_authority_model(clauses, authority)
+
+
+def cross_check_clauses(ctx: StageContext, clauses: list[dict]) -> dict:
+    cross_check = classification.authority_cross_check(clauses)
+    if cross_check["passed"] is False:
+        ctx.gap(Step.CHECK_AUTHORITY_MODEL, GapKind.AUTHORITY_CROSS_CHECK_FAILED, ctx.document["document_id"],
+                f"{len(cross_check['mismatches'])} matched clause(s) contradict the manual's formatting rule")
+    return cross_check
+
+
+def build_clause_rows(ctx: StageContext, clauses: list[dict]) -> list[dict]:
+    return [
+        ClauseRow(clause_id=make_id(c["node_id"], "clause", c["ordinal"]), **document_columns(ctx), **c).model_dump()
+        for c in clauses
+    ]
+
+
+def build_authority_row(ctx: StageContext, authority: dict, cross_check: dict) -> dict:
+    return AuthorityModelRow(
+        authority_model_id=make_id(ctx.document["document_id"], "authority"), **document_columns(ctx), **authority,
+        evidence_types=classification.evidence_types(authority["methods"]), cross_check=cross_check,
+    ).model_dump()

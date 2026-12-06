@@ -1,0 +1,25 @@
+# Local development. In deployment, Postgres is Supabase and ParadeDB runs on Lightsail.
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment: {POSTGRES_PASSWORD: postgres, POSTGRES_DB: uepp}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "postgres"], interval: 5s, retries: 20}
+  paradedb:
+    image: paradedb/paradedb:latest   # pin a version before deployment
+    environment: {POSTGRES_PASSWORD: postgres, POSTGRES_DB: uepp}
+    ports: ["127.0.0.1:5433:5432"]
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "postgres"], interval: 5s, retries: 20}
+  ingestion:
+    build: .
+    env_file: .env
+    environment:
+      UEPP_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/uepp
+      UEPP_PARADEDB_URL: postgresql://postgres:postgres@paradedb:5432/uepp
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: [storage:/app/var/storage]
+    depends_on:
+      postgres: {condition: service_healthy}
+      paradedb: {condition: service_healthy}
+volumes: {pgdata: {}, storage: {}}
