@@ -51,7 +51,7 @@ class StageContext:
     def gap(self, step: str, kind: str, subject_id: str, detail: str) -> None:
         self.gaps.append(Gap(self.stage, step, kind, subject_id, detail[:1000]))
 
-    def ask_ai(self, step: AIStep, payloads: list[dict], subject: str) -> list[StepResult]:
+    def ask_ai(self, step: AIStep, payloads: list[dict], subject: str, record_gaps: bool = True) -> list[StepResult]:
         """Ask the model about every payload. Answers that stay invalid become processing gaps."""
         if not payloads:
             return []
@@ -60,7 +60,8 @@ class StageContext:
         with ContextThreadPoolExecutor(max_workers=self.config.models["batch_concurrency"]) as pool:
             results = list(pool.map(partial(ask_model, step, model), payloads))   # same order as payloads
 
-        for result in results:
-            if result.output is None:
-                self.gap(step.name, "invalid_ai_output", str(result.input[subject]), result.error or "invalid output")
+        if record_gaps:
+            for result in results:
+                if result.output is None:
+                    self.gap(step.name, "invalid_ai_output", str(result.input[subject]), result.error or "invalid output")
         return results

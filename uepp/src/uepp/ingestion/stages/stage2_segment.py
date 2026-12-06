@@ -197,10 +197,29 @@ def table_row_key(node: dict) -> str | None:
 def add_roles(ctx: StageContext, nodes: list[dict]) -> None:
     # Headings carry no statement, so they are not sent for role classification.
     payloads = [classification.role_payload(n) for n in nodes if n["kind"] != NodeKind.HEADING]
-    results = ctx.ask_ai(classify_node_role.STEP, payloads, "node_id")
-    roles = {r.output.node_id: r.output.role for r in results if r.output}
+    batch_size = ctx.config.models["role_batch_size"]
+    roles = ask_roles(ctx, payloads, batch_size)
+    unanswered = [p for p in payloads if p["node_id"] not in roles]
+    if unanswered and batch_size > 1:
+        # A batch the model answered badly loses no roles: its nodes are asked again one at a time.
+        roles.update(ask_roles(ctx, unanswered, 1))
     for node in nodes:
         node["role"] = roles.get(node["node_id"])
+
+
+def ask_roles(ctx: StageContext, payloads: list[dict], batch_size: int) -> dict[str, str]:
+    """The role of each node the model answered validly, asking batch_size nodes per call."""
+    if batch_size <= 1:
+        results = ctx.ask_ai(classify_node_role.STEP, payloads, "node_id")
+        return {r.output.node_id: r.output.role for r in results if r.output}
+    batches = [{"batch_id": chunk[0]["node_id"], "nodes": chunk} for chunk in chunked(payloads, batch_size)]
+    # Gaps are only recorded for the one-at-a-time retry, which is the last attempt.
+    results = ctx.ask_ai(classify_node_role.BATCH_STEP, batches, "batch_id", record_gaps=False)
+    return {r.node_id: r.role for result in results if result.output for r in result.output.roles}
+
+
+def chunked(items: list, size: int) -> list[list]:
+    return [items[i : i + size] for i in range(0, len(items), size)]
 
 
 def discover_authority(ctx: StageContext, nodes: list[dict]) -> dict:

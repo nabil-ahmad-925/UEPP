@@ -1,12 +1,14 @@
 # Tiers are a starting proposal (brief section 6); tune in M3.
 provider: openai
-batch_concurrency: 4
+batch_concurrency: 16        # questions asked at the same time; lower it if the provider returns 429
+role_batch_size: 20          # nodes per role-classification call; 1 asks one node at a time
 tiers:
   small:  {model: gpt-6-luna,      fallback: mid,    timeout_s: 60,  max_tokens: 8000}
   mid:    {model: gpt-6.1-terra,   fallback: strong, timeout_s: 120, max_tokens: 12000}
   strong: {model: gpt-6.1-sol,     fallback: null,   timeout_s: 300, max_tokens: 16000}
 steps:
   classify_node_role: small
+  classify_node_roles: small   # the batched form of classify_node_role
   extract_terms_from_node: small
   tag_node_with_concepts: small
   propose_canonical_names: mid
