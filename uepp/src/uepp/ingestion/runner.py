@@ -49,11 +49,12 @@ def run_ingestion(services: Services, scope: Scope, run_id: str, *, force: bool 
 
     run = claim_run(services, run, force)
     document = get_document(services, run)
-    for stage in remaining_stages(run.stage_done):
-        run_stage(StageContext(services, document, run, stage))
-        if stage == stop_after:
-            release_run(services, run)
-            break
+    with timed(log, "run_ingestion (all stages)"):
+        for stage in remaining_stages(run.stage_done):
+            run_stage(StageContext(services, document, run, stage))
+            if stage == stop_after:
+                release_run(services, run)
+                break
     return get_run(services, scope, run_id)
 
 
@@ -90,20 +91,21 @@ def run_stage(ctx: StageContext) -> None:
     """Run one stage, and record the failure if it raises."""
     try:
         log.info("run %s: stage %s", ctx.run.run_id, ctx.stage)
-        if ctx.stage == Stage.SEGMENT:
-            run_segment_stage(ctx)
-        elif ctx.stage == Stage.CONCEPTS:
-            run_concepts_stage(ctx)
-        elif ctx.stage == Stage.TAG:
-            run_tag_stage(ctx)
-        elif ctx.stage == Stage.QUEUE:
-            run_queue_stage(ctx)
-        elif ctx.stage == Stage.PAIRS:
-            run_pairs_stage(ctx)
-        elif ctx.stage == Stage.RELATIONSHIPS:
-            run_relationships_stage(ctx)
-        elif ctx.stage == Stage.FINALIZE:
-            run_finalize_stage(ctx)
+        with timed(log, f"stage {ctx.stage} (whole stage)"):
+            if ctx.stage == Stage.SEGMENT:
+                run_segment_stage(ctx)
+            elif ctx.stage == Stage.CONCEPTS:
+                run_concepts_stage(ctx)
+            elif ctx.stage == Stage.TAG:
+                run_tag_stage(ctx)
+            elif ctx.stage == Stage.QUEUE:
+                run_queue_stage(ctx)
+            elif ctx.stage == Stage.PAIRS:
+                run_pairs_stage(ctx)
+            elif ctx.stage == Stage.RELATIONSHIPS:
+                run_relationships_stage(ctx)
+            elif ctx.stage == Stage.FINALIZE:
+                run_finalize_stage(ctx)
     except Exception as exc:
         log.exception("run %s failed at stage %s", ctx.run.run_id, ctx.stage)
         mark_failed(ctx, exc)
@@ -111,11 +113,11 @@ def run_stage(ctx: StageContext) -> None:
 
 
 def run_segment_stage(ctx: StageContext) -> None:
-    with timed(log, "run_segment_stage (whole stage)"):
-        result = process_segment(ctx)
-        with ctx.services.db.session() as session:
+    result = process_segment(ctx)
+    with ctx.services.db.session() as session:
+        with timed(log, "store_segment (save to the database)"):
             store_segment(session, ctx, result)
-            finish_stage(session, ctx)
+        finish_stage(session, ctx)
 
 
 def run_concepts_stage(ctx: StageContext) -> None:
@@ -160,8 +162,9 @@ def run_finalize_stage(ctx: StageContext) -> None:
 
 def finish_stage(session: Session, ctx: StageContext) -> None:
     """Called inside the stage's transaction, after its rows are written."""
-    store_gaps(session, ctx)
-    mark_stage_done(session, ctx)
+    with timed(log, "    store gaps and mark stage done"):
+        store_gaps(session, ctx)
+        mark_stage_done(session, ctx)
 
 
 def store_gaps(session: Session, ctx: StageContext) -> None:

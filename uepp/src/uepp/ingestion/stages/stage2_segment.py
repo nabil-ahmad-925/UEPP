@@ -1,6 +1,7 @@
 """Stage 2: segment into nodes, classify requirements, build indexes (steps 5 to 18)."""
 from dataclasses import dataclass
 
+from langchain_core.runnables.config import ContextThreadPoolExecutor
 from sqlalchemy.orm import Session
 
 from uepp.repositories.clauses import save_authority_models, save_clauses
@@ -35,6 +36,11 @@ class SegmentResult:
     embeddings: list[tuple[str, list[float]]]
 
 
+def run_timed(label: str, function, *args):
+    with timed(log, label):
+        return function(*args)
+
+
 def process_segment(ctx: StageContext) -> SegmentResult:
     with timed(log, "process_segment (all steps)"):
         with timed(log, "  1 read_pdf"):
@@ -45,11 +51,13 @@ def process_segment(ctx: StageContext) -> SegmentResult:
             nodes, repairs = build_node_rows(ctx, pages)
         with timed(log, "  4 add_section_details"):
             add_section_details(ctx, nodes)
-        with timed(log, "  5 add_roles (AI)"):
-            add_roles(ctx, nodes)
-
-        with timed(log, "  6 discover_authority (AI)"):
-            authority = discover_authority(ctx, nodes)
+        # Independent of each other (the authority input uses node text, never roles), so asked at the same time.
+        with timed(log, "  5+6 add_roles and discover_authority (in parallel)"):
+            with ContextThreadPoolExecutor(max_workers=2) as pool:
+                roles_job = pool.submit(run_timed, "    5 add_roles (AI)", add_roles, ctx, nodes)
+                authority_job = pool.submit(run_timed, "    6 discover_authority (AI)", discover_authority, ctx, nodes)
+                roles_job.result()
+                authority = authority_job.result()
         with timed(log, "  7 classify_clauses"):
             clauses = classify_clauses(ctx, nodes, authority)
         with timed(log, "  8 cross_check_clauses"):
@@ -74,15 +82,23 @@ def process_segment(ctx: StageContext) -> SegmentResult:
 
 def store_segment(session: Session, ctx: StageContext, result: SegmentResult) -> None:
     tenant = ctx.tenant
-    save_pages(session, tenant, result.pages)
-    save_nodes(session, tenant, result.nodes)
-    save_repairs(session, tenant, result.repairs)
-    save_clauses(session, tenant, result.clauses)
-    save_authority_models(session, tenant, [result.authority])
-    update_embeddings(session, tenant, ctx.services.embedder.name, result.embeddings)
+    with timed(log, "    save pages"):
+        save_pages(session, tenant, result.pages)
+    with timed(log, "    save nodes"):
+        save_nodes(session, tenant, result.nodes)
+    with timed(log, "    save repairs"):
+        save_repairs(session, tenant, result.repairs)
+    with timed(log, "    save clauses"):
+        save_clauses(session, tenant, result.clauses)
+    with timed(log, "    save authority model"):
+        save_authority_models(session, tenant, [result.authority])
+    with timed(log, "    save embeddings"):
+        update_embeddings(session, tenant, ctx.services.embedder.name, result.embeddings)
     # Written last: if ParadeDB fails, this transaction rolls back and the run resumes here.
-    index_service.build_bm25_index(ctx.services, tenant, result.nodes)
-    update_bm25_synced(session, tenant, [n["node_id"] for n in result.nodes])
+    with timed(log, "    build ParadeDB search index"):
+        index_service.build_bm25_index(ctx.services, tenant, result.nodes)
+    with timed(log, "    mark nodes as synced"):
+        update_bm25_synced(session, tenant, [n["node_id"] for n in result.nodes])
 
 
 def document_columns(ctx: StageContext) -> dict:
