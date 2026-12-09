@@ -6,3 +6,10 @@ GROUND_RULES = (
     "choose the unresolved, none or empty option. Never decide whether a design complies. "
     "Copy ids from the input unchanged.\n\n"
 )
+
+BATCH_RULES = (
+    "\nThis request holds several independent items in `items`; the instructions above apply to each one. "
+    "Each passage is given once in `passages`, keyed by node_id, and an item's `sources` lists the node_ids "
+    "of its own passages. Judge every item on its own passages only, as if it were the only item. "
+    "Return exactly one answer per item in `results`, with the item's id copied unchanged.\n"
+)

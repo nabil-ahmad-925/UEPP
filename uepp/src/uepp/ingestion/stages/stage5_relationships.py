@@ -5,6 +5,7 @@ Every row of a run belongs to the run's tenant: a link touching a client node is
 import re
 from dataclasses import dataclass
 
+from langchain_core.runnables.config import ContextThreadPoolExecutor
 from sqlalchemy.orm import Session
 
 from uepp.repositories.clauses import select_classes_by_node, select_document_clauses
@@ -61,8 +62,13 @@ def process_relationships(ctx: StageContext) -> RelationshipResult:
     rows = verify_drafts(ctx, data, drafts)
 
     # 2. Conditions, conflicts and chains, built on those relationships.
-    rules = build_rules(ctx, data, rows, full_ids)
-    add_conflicts(ctx, data, drafts, rows)
+    # The two sets of questions do not depend on each other, so they are asked at the same time.
+    # Conflict rows are added afterwards: the rules are built from the rows as they were before.
+    with ContextThreadPoolExecutor(max_workers=2) as pool:
+        rules_job = pool.submit(build_rules, ctx, data, rows, full_ids)
+        conflicts_job = pool.submit(ask_about_conflicts, ctx, data, drafts)
+        rules, conflicts = rules_job.result(), conflicts_job.result()
+    add_conflicts(ctx, data, conflicts, rows)
     chains = build_chains(ctx, data, rows)
 
     return RelationshipResult(rows, rules, chains, pair_statuses)
@@ -326,12 +332,16 @@ def rule_status(ctx: StageContext, node_id: str, out, linked: list[dict]) -> str
 
 # --- Potential conflicts: raised, never resolved ---
 
-def add_conflicts(ctx: StageContext, data: RelationshipData, drafts: list[dict], rows: dict) -> None:
-    """Add a POTENTIAL_CONFLICT row for each pair the model says is in conflict."""
+def ask_about_conflicts(ctx: StageContext, data: RelationshipData, drafts: list[dict]) -> list[tuple]:
+    """Ask the model about each likely pair. Returns (pair, result)."""
     pairs = select_conflict_pairs(ctx, data, drafts)
     payloads = [pair_payload(data, pair) for pair in pairs]
-    results = ctx.ask_ai(detect_potential_conflicts.STEP, payloads, "pair_id")
-    for pair, result in zip(pairs, results):
+    return list(zip(pairs, ctx.ask_ai(detect_potential_conflicts.STEP, payloads, "pair_id")))
+
+
+def add_conflicts(ctx: StageContext, data: RelationshipData, conflicts: list[tuple], rows: dict) -> None:
+    """Add a POTENTIAL_CONFLICT row for each pair the model says is in conflict."""
+    for pair, result in conflicts:
         out = result.output
         if not out or not out.conflict:
             continue

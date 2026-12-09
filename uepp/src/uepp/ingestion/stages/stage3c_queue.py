@@ -10,6 +10,6 @@ def process_queue(ctx: StageContext) -> None:
     doc_id = ctx.document["document_id"]
     try:
         queue = build_qa_queue(ctx.services, ctx.scope, doc_id)
-        log.info("review queue for %s: %d item(s)", doc_id, len(queue))
+        log.debug("review queue for %s: %d item(s)", doc_id, len(queue))
     except Exception:
         log.warning("review queue could not be built for %s", doc_id, exc_info=True)

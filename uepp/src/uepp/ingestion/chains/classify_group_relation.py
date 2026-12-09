@@ -1,6 +1,6 @@
-from uepp.ingestion.chains.base import AIStep, require
+from uepp.ingestion.chains.base import AIStep, batch_of, require
 from uepp.llm.prompts.classify_group_relation import SYSTEM
-from uepp.schemas.llm.classify_group_relation import GroupRelationOutput
+from uepp.schemas.llm.classify_group_relation import GroupRelationOutput, GroupRelationsOutput
 from uepp.services.quotes import quote_in
 
 
@@ -16,3 +16,4 @@ def validate(payload: dict, out: GroupRelationOutput) -> None:
 
 
 STEP = AIStep("classify_group_relation", GroupRelationOutput, SYSTEM, validate)
+BATCH_STEP = batch_of(STEP, "classify_group_relations", GroupRelationsOutput)   # many items per call

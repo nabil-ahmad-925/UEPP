@@ -1,7 +1,11 @@
 # Tiers are a starting proposal (brief section 6); tune in M3.
 provider: openai
-batch_concurrency: 16        # questions asked at the same time; lower it if the provider returns 429
+batch_concurrency: 64        # questions asked at the same time; lower it if the provider returns 429
 role_batch_size: 20          # nodes per role-classification call; 1 asks one node at a time
+# Concepts stage: items per call; 1 asks one item at a time. Batching saves tokens, not time.
+name_batch_size: 1           # term groups named per call; 10 saves tokens but is slower
+relation_batch_size: 1       # pairs compared per call; at 10, 25 of 136 answers differed (9 when simply repeated)
+verify_batch_size: 1         # links verified per call; at 10 the check passed more links, so keep it at 1
 tiers:
   small:  {model: gpt-6-luna,      fallback: mid,    timeout_s: 60,  max_tokens: 8000}
   mid:    {model: gpt-6.1-terra,   fallback: strong, timeout_s: 120, max_tokens: 12000}
@@ -12,8 +16,11 @@ steps:
   extract_terms_from_node: small
   tag_node_with_concepts: small
   propose_canonical_names: mid
+  propose_canonical_names_batch: mid
   classify_group_relation: mid
+  classify_group_relations: mid
   verify_relationship_reasoning: mid
+  verify_relationships_reasoning: mid
   detect_potential_conflicts: mid
   discover_authority_model: strong
   classify_pair: strong

@@ -11,6 +11,7 @@ from uepp.repositories.nodes import select_document_nodes, select_visible_nodes
 from uepp.repositories.relationships import save_relationships
 from uepp.core.ids import make_id
 from uepp.core.tenant import ownership
+from uepp.ingestion.batching import ask_in_batches
 from uepp.ingestion.chains import (
     classify_group_relation, extract_terms_from_node, propose_canonical_names, verify_relationship_reasoning,
 )
@@ -78,6 +79,7 @@ def load(ctx: StageContext) -> ConceptData:
 
 # --- Terms and their names ---
 
+
 def find_term_groups(ctx: StageContext, data: ConceptData) -> list[dict]:
     """AI finds terms in each node; code groups the ones that are the same."""
     payloads = [{"node_id": n["node_id"], "text": n["clean_text"]}
@@ -100,7 +102,8 @@ def name_new_groups(ctx: StageContext, data: ConceptData, groups: list[dict]) ->
         "terms": sorted({m["text"] for m in g["mentions"]}),
         "sources": sources_of(ctx, data, g),
     } for g in new_groups]
-    results = ctx.ask_ai(propose_canonical_names.STEP, payloads, "group_id")
+    results = ask_in_batches(ctx, propose_canonical_names.STEP, propose_canonical_names.BATCH_STEP, payloads,
+                             "group_id", ctx.config.models["name_batch_size"])
     for group, result in zip(new_groups, results):
         if result.output:
             group["name"] = result.output.canonical_name.strip()
@@ -116,8 +119,9 @@ def use_existing_names(groups: list[dict]) -> None:
             group["quotes"] = []
 
 
-def sources_of(ctx: StageContext, data: ConceptData, group: dict) -> list[dict]:
-    limit = ctx.config.budgets["concepts"]["max_quotes_per_group"]
+def sources_of(ctx: StageContext, data: ConceptData, group: dict,
+               budget: str = "max_quotes_per_group") -> list[dict]:
+    limit = ctx.config.budgets["concepts"][budget]
     return concepts.group_sources(group, data.texts, limit)
 
 
@@ -125,11 +129,12 @@ def describe_group(ctx: StageContext, data: ConceptData, group: dict) -> dict:
     """How one group is shown to the model."""
     return {
         "terms": sorted({m["text"] for m in group["mentions"]} | {group["name"]}),
-        "sources": sources_of(ctx, data, group),
+        "sources": sources_of(ctx, data, group, "max_passages_for_links"),
     }
 
 
 # --- How groups relate to each other ---
+
 
 def compare_groups(ctx: StageContext, data: ConceptData, usable: list[dict]) -> list[tuple]:
     """AI classifies likely pairs of groups. Returns (first, second, result) for each pair."""
@@ -149,7 +154,8 @@ def compare_groups(ctx: StageContext, data: ConceptData, usable: list[dict]) -> 
         "first": describe_group(ctx, data, first),
         "second": describe_group(ctx, data, second),
     } for first, second in asked]
-    results = ctx.ask_ai(classify_group_relation.STEP, payloads, "group_id")
+    results = ask_in_batches(ctx, classify_group_relation.STEP, classify_group_relation.BATCH_STEP, payloads,
+                             "group_id", ctx.config.models["relation_batch_size"])
     return [(first, second, result) for (first, second), result in zip(asked, results)]
 
 
@@ -186,6 +192,7 @@ def final_group(group: dict, merged: dict[str, dict]) -> dict:
 
 
 # --- Concept, alias and evidence rows ---
+
 
 def build_concept_rows(ctx: StageContext, data: ConceptData, usable: list[dict], merged: dict) -> tuple:
     public = concepts.public_names(data.registry)
@@ -262,6 +269,7 @@ def mark_thin_concepts(ctx: StageContext, concept_rows: dict, evidence_rows: dic
 
 # --- Links between concepts ---
 
+
 def draft_concept_links(ctx: StageContext, data: ConceptData, compared: list[tuple],
                         concept_ids: dict[str, str]) -> list[tuple]:
     """DISTINCT_FROM and HAS_SUBTYPE connect concepts. Returns (relationship, first group, second group)."""
@@ -311,7 +319,8 @@ def verify_concept_links(ctx: StageContext, data: ConceptData, drafts: list[tupl
             relationship, describe_group(ctx, data, first), describe_group(ctx, data, second))
         for relationship, first, second in drafts
     ]
-    checks = ctx.ask_ai(verify_relationship_reasoning.STEP, payloads, "relationship_id")
+    checks = ask_in_batches(ctx, verify_relationship_reasoning.STEP, verify_relationship_reasoning.BATCH_STEP,
+                            payloads, "relationship_id", ctx.config.models["verify_batch_size"])
     return {
         relationship["relationship_id"]: relations.finish(
             relationship, check.output.model_dump() if check.output else None)

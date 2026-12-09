@@ -14,3 +14,9 @@ class VerificationOutput(BaseModel):
     evidence_sufficiency: Literal["sufficient", "conflicting", "unresolved"]
     conflicting_node_id: str | None  # the other passage that points the other way
     reason: str
+
+
+class VerificationsOutput(BaseModel):
+    """The answers for a batch."""
+
+    results: list[VerificationOutput]

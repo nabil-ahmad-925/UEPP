@@ -10,6 +10,10 @@ from uepp.core.tenant import PUBLIC_TENANT, ownership
 from uepp.core.tracing import traceable
 
 
+# Sharing only one of these says nothing about whether two names are related.
+STOP_WORDS = frozenset("a an and are as at be by for from in is it its of on or per that the their to with".split())
+
+
 def _singular(word: str) -> str:
     if len(word) > 4 and word.endswith("ies"):
         return word[:-3] + "y"
@@ -87,9 +91,9 @@ def group_sources(group: dict, node_texts: dict[str, str], limit: int) -> list[d
 
 @traceable
 def relation_candidates(new_groups: list[dict], existing: list[dict], limit: int) -> list[tuple[dict, dict]]:
-    """Group pairs worth asking about: names that share a word."""
+    """Group pairs worth asking about: names that share a word other than a stop word."""
     def words(group):
-        return {w for k in group["keys"] for w in k.split()}
+        return {w for k in group["keys"] for w in k.split()} - STOP_WORDS
 
     everyone = [*new_groups, *existing]
     vocabulary = [words(g) for g in everyone]

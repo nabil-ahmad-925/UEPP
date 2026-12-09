@@ -1,6 +1,6 @@
-from uepp.ingestion.chains.base import AIStep, require
+from uepp.ingestion.chains.base import AIStep, batch_of, require
 from uepp.llm.prompts.propose_canonical_names import SYSTEM
-from uepp.schemas.llm.propose_canonical_names import CanonicalNameOutput
+from uepp.schemas.llm.propose_canonical_names import CanonicalNameOutput, CanonicalNamesOutput
 from uepp.services.quotes import quote_in
 
 
@@ -17,3 +17,4 @@ def validate(payload: dict, out: CanonicalNameOutput) -> None:
 
 
 STEP = AIStep("propose_canonical_names", CanonicalNameOutput, SYSTEM, validate)
+BATCH_STEP = batch_of(STEP, "propose_canonical_names_batch", CanonicalNamesOutput)   # many items per call

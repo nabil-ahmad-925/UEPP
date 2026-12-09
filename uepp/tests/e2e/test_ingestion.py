@@ -1,4 +1,5 @@
 """Whole pipeline on a synthetic manual, with scripted models and a real Postgres."""
+import threading
 import time
 
 import jwt
@@ -77,6 +78,21 @@ def test_full_run(services, tenant, test_log):
     assert not any(r["usable_for_governing"] for r in relationships if r["type"] == "RELATED_TOPIC")
     assert all(r["source_edition"] and r["target_edition"] for r in relationships)
     assert "page_without_date" in gaps and not pairs
+
+
+def test_conditions_and_conflicts_are_asked_at_the_same_time(services, tenant):
+    conflicts_asked, overlapped = threading.Event(), []
+
+    def watch(step, payload):
+        if step == "detect_potential_conflicts":
+            conflicts_asked.set()
+        if step == "extract_conditions":
+            # Only true if a conflict question is asked while this one is still waiting.
+            overlapped.append(conflicts_asked.wait(timeout=2))
+
+    services.llm = FakeLLM(watch)
+    ingest(services, tenant)
+    assert overlapped and all(overlapped)
 
 
 def test_rerun_is_idempotent_and_duplicate_detected(services, tenant):

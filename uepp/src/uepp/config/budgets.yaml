@@ -19,7 +19,8 @@ concepts:
   fuzzy_group_ratio: 0.92
   max_relation_pairs: 500
   max_registry_per_node: 60
-  max_quotes_per_group: 8
+  max_quotes_per_group: 8        # passages per group when naming it
+  max_passages_for_links: 8      # passages per group when comparing groups and verifying links
   qa_min_evidence: 2
   qa_max_aliases: 6
 verification:

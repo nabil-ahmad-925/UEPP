@@ -82,6 +82,19 @@ def condition(item_id, parent=None, *, op=None, role="item", fact=None, source=N
             **{k: v or "" for k, v in text.items()}}
 
 
+BATCHES = {"classify_group_relations": "classify_group_relation",
+           "propose_canonical_names_batch": "propose_canonical_names",
+           "verify_relationships_reasoning": "verify_relationship_reasoning"}
+
+
+def restore_passages(item, passages):
+    """The single-item payload behind one item of a batch."""
+    if not isinstance(item, dict):
+        return item
+    return {k: [{"node_id": i, "text": passages[i]} for i in v] if k == "sources" else restore_passages(v, passages)
+            for k, v in item.items()}
+
+
 class FakeLLM:
     """Stands in for ConfigLLMFactory. `override(step, payload)` may return a dict, raise, or return None."""
 
@@ -93,6 +106,9 @@ class FakeLLM:
             payload = json.loads(messages[-1].content)
             self.calls.append((step, payload))
             data = self.override(step, payload) if self.override else None
+            if data is None and step in BATCHES:
+                data = {"results": [self.one(BATCHES[step], restore_passages(item, payload["passages"]))
+                                    for item in payload["items"]]}
             if data is None:
                 data = default_answer(step, payload)
             if data == "unparsable":
@@ -100,6 +116,10 @@ class FakeLLM:
             return {"parsed": schema.model_validate(data), "parsing_error": None}
 
         return RunnableLambda(answer)
+
+    def one(self, step, payload):
+        data = self.override(step, payload) if self.override else None
+        return default_answer(step, payload) if data is None else data
 
 
 class MemoryBM25:

@@ -10,3 +10,9 @@ class CanonicalNameOutput(BaseModel):
     properties: list[str]
     aliases: list[str]
     quotes: list[SourceQuote]
+
+
+class CanonicalNamesOutput(BaseModel):
+    """The answers for a batch."""
+
+    results: list[CanonicalNameOutput]

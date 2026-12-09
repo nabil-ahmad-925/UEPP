@@ -5,6 +5,7 @@ run_ingestion -> run_stage -> run_<name>_stage -> process_<name>, then store_<na
 The result, the gaps and stage_done are saved in one transaction, so a failed run resumes at that stage.
 Stage 1 (register) happens at upload, in services/document_service.py.
 """
+import time
 import uuid
 
 from sqlalchemy.orm import Session
@@ -17,7 +18,7 @@ from uepp.repositories.runs import (
 )
 from uepp.core.errors import Conflict, NotFound
 from uepp.core.ids import make_id
-from uepp.core.logging import get_logger, timed
+from uepp.core.logging import get_logger
 from uepp.core.tenant import Scope, ownership
 from uepp.core.tracing import traceable
 from uepp.ingestion.context import Services, StageContext
@@ -31,6 +32,11 @@ from uepp.ingestion.stages.stage6_finalize import process_finalize
 from uepp.schemas.enums import RunStatus, Stage
 
 log = get_logger(__name__)
+
+STAGE_NAMES = {
+    Stage.SEGMENT: "segment", Stage.CONCEPTS: "concepts", Stage.TAG: "tag", Stage.QUEUE: "queue",
+    Stage.PAIRS: "pairs", Stage.RELATIONSHIPS: "relationships", Stage.FINALIZE: "finalize",
+}
 
 def remaining_stages(stage_done: str | None) -> list[Stage]:
     """The stages after the last one that was completed."""
@@ -49,12 +55,11 @@ def run_ingestion(services: Services, scope: Scope, run_id: str, *, force: bool 
 
     run = claim_run(services, run, force)
     document = get_document(services, run)
-    with timed(log, "run_ingestion (all stages)"):
-        for stage in remaining_stages(run.stage_done):
-            run_stage(StageContext(services, document, run, stage))
-            if stage == stop_after:
-                release_run(services, run)
-                break
+    for stage in remaining_stages(run.stage_done):
+        run_stage(StageContext(services, document, run, stage))
+        if stage == stop_after:
+            release_run(services, run)
+            break
     return get_run(services, scope, run_id)
 
 
@@ -90,22 +95,23 @@ def release_run(services: Services, run: IngestionRun) -> None:
 def run_stage(ctx: StageContext) -> None:
     """Run one stage, and record the failure if it raises."""
     try:
-        log.info("run %s: stage %s", ctx.run.run_id, ctx.stage)
-        with timed(log, f"stage {ctx.stage} (whole stage)"):
-            if ctx.stage == Stage.SEGMENT:
-                run_segment_stage(ctx)
-            elif ctx.stage == Stage.CONCEPTS:
-                run_concepts_stage(ctx)
-            elif ctx.stage == Stage.TAG:
-                run_tag_stage(ctx)
-            elif ctx.stage == Stage.QUEUE:
-                run_queue_stage(ctx)
-            elif ctx.stage == Stage.PAIRS:
-                run_pairs_stage(ctx)
-            elif ctx.stage == Stage.RELATIONSHIPS:
-                run_relationships_stage(ctx)
-            elif ctx.stage == Stage.FINALIZE:
-                run_finalize_stage(ctx)
+        log.debug("run %s: stage %s", ctx.run.run_id, ctx.stage)
+        start = time.perf_counter()
+        if ctx.stage == Stage.SEGMENT:
+            run_segment_stage(ctx)
+        elif ctx.stage == Stage.CONCEPTS:
+            run_concepts_stage(ctx)
+        elif ctx.stage == Stage.TAG:
+            run_tag_stage(ctx)
+        elif ctx.stage == Stage.QUEUE:
+            run_queue_stage(ctx)
+        elif ctx.stage == Stage.PAIRS:
+            run_pairs_stage(ctx)
+        elif ctx.stage == Stage.RELATIONSHIPS:
+            run_relationships_stage(ctx)
+        elif ctx.stage == Stage.FINALIZE:
+            run_finalize_stage(ctx)
+        print_stage_time(ctx.stage, start)
     except Exception as exc:
         log.exception("run %s failed at stage %s", ctx.run.run_id, ctx.stage)
         mark_failed(ctx, exc)
@@ -115,8 +121,7 @@ def run_stage(ctx: StageContext) -> None:
 def run_segment_stage(ctx: StageContext) -> None:
     result = process_segment(ctx)
     with ctx.services.db.session() as session:
-        with timed(log, "store_segment (save to the database)"):
-            store_segment(session, ctx, result)
+        store_segment(session, ctx, result)
         finish_stage(session, ctx)
 
 
@@ -160,11 +165,16 @@ def run_finalize_stage(ctx: StageContext) -> None:
         finish_stage(session, ctx)
 
 
+def print_stage_time(stage: Stage, start: float) -> None:
+    """One line with a stage's total time. print, not log, so that the line starts with the marks."""
+    bar = ("=" if stage == Stage.QUEUE else "$") * 20
+    print(f"{bar} {STAGE_NAMES[stage]} stage total time: {time.perf_counter() - start:.2f} s {bar}", flush=True)
+
+
 def finish_stage(session: Session, ctx: StageContext) -> None:
     """Called inside the stage's transaction, after its rows are written."""
-    with timed(log, "    store gaps and mark stage done"):
-        store_gaps(session, ctx)
-        mark_stage_done(session, ctx)
+    store_gaps(session, ctx)
+    mark_stage_done(session, ctx)
 
 
 def store_gaps(session: Session, ctx: StageContext) -> None:

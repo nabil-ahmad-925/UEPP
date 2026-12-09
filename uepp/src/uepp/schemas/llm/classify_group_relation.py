@@ -11,3 +11,9 @@ class GroupRelationOutput(BaseModel):
     parent: Literal["first", "second", "not_applicable"]
     reason: str
     quotes: list[SourceQuote]
+
+
+class GroupRelationsOutput(BaseModel):
+    """The answers for a batch."""
+
+    results: list[GroupRelationOutput]

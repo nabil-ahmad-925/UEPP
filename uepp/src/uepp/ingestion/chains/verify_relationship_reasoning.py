@@ -1,6 +1,6 @@
-from uepp.ingestion.chains.base import AIStep, require
+from uepp.ingestion.chains.base import AIStep, batch_of, require
 from uepp.llm.prompts.verify_relationship_reasoning import SYSTEM
-from uepp.schemas.llm.verify_relationship_reasoning import VerificationOutput
+from uepp.schemas.llm.verify_relationship_reasoning import VerificationOutput, VerificationsOutput
 
 
 def validate(payload: dict, out: VerificationOutput) -> None:
@@ -13,3 +13,4 @@ def validate(payload: dict, out: VerificationOutput) -> None:
 
 
 STEP = AIStep("verify_relationship_reasoning", VerificationOutput, SYSTEM, validate)
+BATCH_STEP = batch_of(STEP, "verify_relationships_reasoning", VerificationsOutput)   # many items per call

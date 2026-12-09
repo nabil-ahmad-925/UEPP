@@ -7,9 +7,9 @@ from sqlalchemy.orm import Session
 from uepp.repositories.clauses import save_authority_models, save_clauses
 from uepp.repositories.nodes import save_nodes, save_pages, save_repairs, update_bm25_synced, update_embeddings
 from uepp.core.ids import make_id, sha256_bytes
-from uepp.core.logging import get_logger, timed
 from uepp.core.tenant import ownership
 from uepp.ingestion.chains import classify_node_role, discover_authority_model
+from uepp.ingestion.batching import chunked
 from uepp.ingestion.context import StageContext
 from uepp.schemas.enums import AuthorityStatus, ExtractionMethod, GapKind, NodeKind, Step
 from uepp.schemas.ingestion import NodeDraft, Page
@@ -23,8 +23,6 @@ from uepp.services.text_service import (
     cell_spans, explicit_references, modal_words, repair_text, style_spans, text_of,
 )
 
-log = get_logger(__name__)
-
 
 @dataclass
 class SegmentResult:
@@ -36,69 +34,45 @@ class SegmentResult:
     embeddings: list[tuple[str, list[float]]]
 
 
-def run_timed(label: str, function, *args):
-    with timed(log, label):
-        return function(*args)
-
-
 def process_segment(ctx: StageContext) -> SegmentResult:
-    with timed(log, "process_segment (all steps)"):
-        with timed(log, "  1 read_pdf"):
-            pages = read_pdf(ctx)
-        with timed(log, "  2 build_page_rows"):
-            page_rows = build_page_rows(ctx, pages)
-        with timed(log, "  3 build_node_rows (nodes and repairs)"):
-            nodes, repairs = build_node_rows(ctx, pages)
-        with timed(log, "  4 add_section_details"):
-            add_section_details(ctx, nodes)
-        # Independent of each other (the authority input uses node text, never roles), so asked at the same time.
-        with timed(log, "  5+6 add_roles and discover_authority (in parallel)"):
-            with ContextThreadPoolExecutor(max_workers=2) as pool:
-                roles_job = pool.submit(run_timed, "    5 add_roles (AI)", add_roles, ctx, nodes)
-                authority_job = pool.submit(run_timed, "    6 discover_authority (AI)", discover_authority, ctx, nodes)
-                roles_job.result()
-                authority = authority_job.result()
-        with timed(log, "  7 classify_clauses"):
-            clauses = classify_clauses(ctx, nodes, authority)
-        with timed(log, "  8 cross_check_clauses"):
-            cross_check = cross_check_clauses(ctx, clauses)
+    pages = read_pdf(ctx)
+    page_rows = build_page_rows(ctx, pages)
+    nodes, repairs = build_node_rows(ctx, pages)
+    add_section_details(ctx, nodes)
+    # Independent of each other (the authority input uses node text, never roles), so asked at the same time.
+    with ContextThreadPoolExecutor(max_workers=2) as pool:
+        roles_job = pool.submit(add_roles, ctx, nodes)
+        authority_job = pool.submit(discover_authority, ctx, nodes)
+        roles_job.result()
+        authority = authority_job.result()
+    clauses = classify_clauses(ctx, nodes, authority)
+    cross_check = cross_check_clauses(ctx, clauses)
 
-        with timed(log, "  9 build_clause_rows"):
-            clause_rows = build_clause_rows(ctx, clauses)
-        with timed(log, " 10 build_authority_row"):
-            authority_row = build_authority_row(ctx, authority, cross_check)
-        with timed(log, " 11 build_embeddings"):
-            embeddings = index_service.build_embeddings(ctx.services, nodes)
+    clause_rows = build_clause_rows(ctx, clauses)
+    authority_row = build_authority_row(ctx, authority, cross_check)
+    embeddings = index_service.build_embeddings(ctx.services, nodes)
 
-        return SegmentResult(
-            pages=page_rows,
-            nodes=nodes,
-            repairs=repairs,
-            clauses=clause_rows,
-            authority=authority_row,
-            embeddings=embeddings,
-        )
+    return SegmentResult(
+        pages=page_rows,
+        nodes=nodes,
+        repairs=repairs,
+        clauses=clause_rows,
+        authority=authority_row,
+        embeddings=embeddings,
+    )
 
 
 def store_segment(session: Session, ctx: StageContext, result: SegmentResult) -> None:
     tenant = ctx.tenant
-    with timed(log, "    save pages"):
-        save_pages(session, tenant, result.pages)
-    with timed(log, "    save nodes"):
-        save_nodes(session, tenant, result.nodes)
-    with timed(log, "    save repairs"):
-        save_repairs(session, tenant, result.repairs)
-    with timed(log, "    save clauses"):
-        save_clauses(session, tenant, result.clauses)
-    with timed(log, "    save authority model"):
-        save_authority_models(session, tenant, [result.authority])
-    with timed(log, "    save embeddings"):
-        update_embeddings(session, tenant, ctx.services.embedder.name, result.embeddings)
+    save_pages(session, tenant, result.pages)
+    save_nodes(session, tenant, result.nodes)
+    save_repairs(session, tenant, result.repairs)
+    save_clauses(session, tenant, result.clauses)
+    save_authority_models(session, tenant, [result.authority])
+    update_embeddings(session, tenant, ctx.services.embedder.name, result.embeddings)
     # Written last: if ParadeDB fails, this transaction rolls back and the run resumes here.
-    with timed(log, "    build ParadeDB search index"):
-        index_service.build_bm25_index(ctx.services, tenant, result.nodes)
-    with timed(log, "    mark nodes as synced"):
-        update_bm25_synced(session, tenant, [n["node_id"] for n in result.nodes])
+    index_service.build_bm25_index(ctx.services, tenant, result.nodes)
+    update_bm25_synced(session, tenant, [n["node_id"] for n in result.nodes])
 
 
 def document_columns(ctx: StageContext) -> dict:
@@ -108,6 +82,7 @@ def document_columns(ctx: StageContext) -> dict:
 
 
 # --- Pages ---
+
 
 def read_pdf(ctx: StageContext) -> list[Page]:
     data = ctx.services.storage.load(ctx.document["storage_path"])
@@ -139,6 +114,7 @@ def record_page_gaps(ctx: StageContext, page: Page) -> None:
 
 
 # --- Nodes ---
+
 
 def build_node_rows(ctx: StageContext, pages: list[Page]) -> tuple[list[dict], list[dict]]:
     """Split the pages into nodes. Returns the nodes and the log of text repairs."""
@@ -210,6 +186,7 @@ def table_row_key(node: dict) -> str | None:
 
 # --- AI: node roles and the authority model ---
 
+
 def add_roles(ctx: StageContext, nodes: list[dict]) -> None:
     # Headings carry no statement, so they are not sent for role classification.
     payloads = [classification.role_payload(n) for n in nodes if n["kind"] != NodeKind.HEADING]
@@ -234,10 +211,6 @@ def ask_roles(ctx: StageContext, payloads: list[dict], batch_size: int) -> dict[
     return {r.node_id: r.role for result in results if result.output for r in result.output.roles}
 
 
-def chunked(items: list, size: int) -> list[list]:
-    return [items[i : i + size] for i in range(0, len(items), size)]
-
-
 def discover_authority(ctx: StageContext, nodes: list[dict]) -> dict:
     """Ask the model how this manual marks which statements are binding."""
     payload = classification.authority_payload(ctx.document, nodes, ctx.config.ingestion["authority"])
@@ -254,6 +227,7 @@ def discover_authority(ctx: StageContext, nodes: list[dict]) -> dict:
 
 
 # --- Clauses (code rules, no AI) ---
+
 
 def classify_clauses(ctx: StageContext, nodes: list[dict], authority: dict) -> list[dict]:
     config = ctx.config.ingestion
