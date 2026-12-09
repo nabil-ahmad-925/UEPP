@@ -30,3 +30,6 @@ def build_bm25_index(services: Services, tenant: str, nodes: list[dict]) -> None
         {"node_id": n["node_id"], "document_id": n["document_id"], "edition": n["edition"], "text": search_text(n)}
         for n in nodes
     ])
+    # A re-run can produce fewer nodes; rows of nodes that no longer exist must not stay searchable.
+    for document_id in {n["document_id"] for n in nodes}:
+        services.bm25.prune(tenant, document_id, [n["node_id"] for n in nodes if n["document_id"] == document_id])

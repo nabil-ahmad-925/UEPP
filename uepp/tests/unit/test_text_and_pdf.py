@@ -87,3 +87,30 @@ def test_caption_without_rows_is_a_gap():
     w.text("Table 7.1", bold=True)
     _, _, gaps = segment(w.bytes())
     assert [g.kind for g in gaps] == ["incomplete_table"]
+
+
+def _pages_with_running_header(header: bool) -> bytes:
+    """A heading on page 1, then plain paragraphs on later pages. The header sits below the fixed zone."""
+    writer = Writer()
+    for number in range(1, 5):
+        if number > 1:
+            writer.new_page()
+        if header:
+            writer.page.insert_text((72, 80), f"Chapter {number} Running Title", fontsize=9)
+        if number == 1:
+            writer.text("1-1.1 Purpose", bold=True)
+        writer.text(f"Body text about {['alpha', 'bravo', 'charlie', 'delta'][number - 1]} only.")
+    return writer.bytes()
+
+
+def test_running_header_below_the_fixed_zone_does_not_reset_the_section():
+    pages, nodes, _ = segment(_pages_with_running_header(header=True))
+    assert not [n for n in nodes if "Running Title" in text_of(n.chars)]
+    assert all("Running Title" in " ".join(p.margin_lines) for p in pages)
+    assert [n.section_number for n in nodes if "Body text" in text_of(n.chars)] == ["1-1.1"] * 4
+
+
+def test_text_that_does_not_repeat_stays_in_the_body():
+    pages, nodes, _ = segment(_pages_with_running_header(header=False))
+    assert len([n for n in nodes if "Body text" in text_of(n.chars)]) == 4
+    assert not any("Body text" in " ".join(p.margin_lines) for p in pages)

@@ -4,6 +4,9 @@ run:
 layout:
   header_zone: 0.08              # fraction of page height
   footer_zone: 0.08
+  repeat_zone: 0.15              # running headers/footers repeated at the same height are margin text
+  repeat_min_pages: 3
+  repeat_tolerance: 3            # points
   edition_pages: 5
   paragraph_gap_ratio: 0.8       # new paragraph when the line gap exceeds this x font size
   heading_max_chars: 120

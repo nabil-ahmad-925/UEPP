@@ -55,3 +55,19 @@ def test_pairs_that_share_only_a_stop_word_are_not_compared():
     group = lambda key: {"key": key, "keys": [key]}
     found = relation_candidates([group("right of way"), group("list of sheet"), group("way map")], [], 500)
     assert [(a["key"], b["key"]) for a, b in found] == [("right of way", "way map")]
+
+
+def test_search_copy_drops_rows_of_nodes_that_no_longer_exist():
+    from tests.fixtures.fakes import MemoryBM25
+    from uepp.services.index_service import build_bm25_index
+
+    def node(node_id, document_id="d1"):
+        return {"node_id": node_id, "document_id": document_id, "edition": "e", "section_path": [],
+                "kind": "paragraph", "clean_text": f"text {node_id}"}
+
+    class Services:
+        bm25 = MemoryBM25()
+
+    build_bm25_index(Services, "t", [node("a"), node("b"), node("c"), node("x", "d2")])
+    build_bm25_index(Services, "t", [node("a"), node("c")])   # re-run of d1 produced fewer nodes
+    assert sorted(Services.bm25.rows) == ["a", "c", "x"]

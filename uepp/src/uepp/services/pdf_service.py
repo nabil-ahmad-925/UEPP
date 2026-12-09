@@ -157,22 +157,57 @@ def _grid(horizontal, vertical, lines: list[Line], tol: float) -> tuple[Grid, se
 
 
 @traceable
+def _repeated_margins(texts: list[list[tuple[str, float]]], height: float, layout: dict) -> list[set[int]]:
+    """Per page, the indexes of lines that are a running header or footer.
+
+    A running header repeats at the same height on several pages, apart from digits (page numbers,
+    chapter numbers). Such lines belong to the margin even when they sit below the fixed zone.
+    """
+    band = layout["repeat_zone"] * height
+    needed = max(layout["repeat_min_pages"], -(-len(texts) // 2))
+    found: list[set[int]] = [set() for _ in texts]
+    if len(texts) < layout["repeat_min_pages"]:
+        return found
+    key = lambda text: " ".join(re.sub(r"\d+", "", text).lower().split())
+    keyed = [[(key(t), y) for t, y in page] for page in texts]
+    for number, page in enumerate(keyed):
+        for index, (text, y) in enumerate(page):
+            if not text or not (y < band or y > height - band):
+                continue
+            pages_with = sum(any(t == text and abs(y - other) <= layout["repeat_tolerance"] for t, other in rest)
+                             for rest in keyed)
+            if pages_with >= needed:
+                found[number].add(index)
+    return found
+
+
 def extract_pages(pdf: bytes, config: dict) -> list[Page]:
     layout, grid_cfg, ul = config["layout"], config["grid"], config["underline"]
     pages = []
     with pymupdf.open(stream=pdf, filetype="pdf") as doc:
-        for number, page in enumerate(doc, start=1):
-            height = page.rect.height
+        raw = []
+        for page in doc:
             horizontal, vertical = _segments(page, grid_cfg["max_rule_thickness"])
             runs = _raw_lines(page, ul["run_gap_ratio"])
             marked, rules = _underlines(runs, horizontal, vertical, ul)
-            body, margins = [], []
+            styled_runs = []
             for (chars, baseline, size), underlined in zip(runs, marked):
                 styled = [Char(c, bold, i in underlined) for i, (c, _, bold) in enumerate(chars)]
                 bbox = (min(c[1][0] for c in chars), min(c[1][1] for c in chars),
                         max(c[1][2] for c in chars), max(c[1][3] for c in chars))
+                styled_runs.append((styled, bbox, baseline, size))
+            raw.append((page, vertical, rules, styled_runs))
+        height = raw[0][0].rect.height if raw else 0.0
+        repeated = _repeated_margins(
+            [[("".join(c.c for c in styled).strip(), (bbox[1] + bbox[3]) / 2) for styled, bbox, _, _ in runs]
+             for _, _, _, runs in raw], height, layout)
+        for number, (page, vertical, rules, styled_runs) in enumerate(raw, start=1):
+            height = page.rect.height
+            body, margins = [], []
+            for index, (styled, bbox, baseline, size) in enumerate(styled_runs):
                 middle = (bbox[1] + bbox[3]) / 2
-                if middle < height * layout["header_zone"] or middle > height * (1 - layout["footer_zone"]):
+                if (middle < height * layout["header_zone"] or middle > height * (1 - layout["footer_zone"])
+                        or index in repeated[number - 1]):
                     margins.append("".join(c.c for c in styled).strip())
                 else:
                     body.append(Line(styled, bbox, baseline, size))

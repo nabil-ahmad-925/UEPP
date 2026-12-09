@@ -10,6 +10,7 @@ class BM25Index(Protocol):
     def upsert(self, tenant: str, rows: list[dict]) -> None: ...
     def search(self, tenants: list[str], query: str, document_ids: list[str], limit: int) -> list[dict]: ...
     def count(self, tenant: str, document_id: str) -> int: ...
+    def prune(self, tenant: str, document_id: str, keep: list[str]) -> None: ...
 
 
 class ParadeDBIndex:
@@ -46,6 +47,14 @@ class ParadeDBIndex:
             return conn.execute(
                 "SELECT count(*) FROM search_nodes WHERE tenant = %s AND document_id = %s", (tenant, document_id)
             ).fetchone()[0]
+
+    def prune(self, tenant: str, document_id: str, keep: list[str]) -> None:
+        """Remove the document's rows whose node is no longer in keep (nodes dropped by a re-run)."""
+        with self.pool.connection() as conn:
+            conn.execute(
+                "DELETE FROM search_nodes WHERE tenant = %s AND document_id = %s AND NOT (node_id = ANY(%s))",
+                (tenant, document_id, [str(k) for k in keep]),
+            )
 
     def close(self) -> None:
         self.pool.close()

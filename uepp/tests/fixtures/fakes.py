@@ -138,5 +138,10 @@ class MemoryBM25:
                 for r in self.rows.values() if r["tenant"] in tenants and r["document_id"] in document_ids]
         return sorted((h for h in hits if h["score"]), key=lambda h: -h["score"])[:limit]
 
+    def prune(self, tenant, document_id, keep):
+        keep = {str(k) for k in keep}
+        self.rows = {k: r for k, r in self.rows.items()
+                     if not (r["tenant"] == tenant and r["document_id"] == document_id and str(k) not in keep)}
+
     def count(self, tenant, document_id):
         return sum(r["tenant"] == tenant and r["document_id"] == document_id for r in self.rows.values())
