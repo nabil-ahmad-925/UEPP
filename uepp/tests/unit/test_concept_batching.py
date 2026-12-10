@@ -96,3 +96,13 @@ def test_one_bad_term_does_not_lose_the_other_terms():
         pass
     else:
         raise AssertionError("an answer with no usable term must be asked again")
+
+
+def test_a_name_shared_by_a_list_of_codes_counts_as_written():
+    from uepp.ingestion.chains.extract_terms_from_node import split_terms
+    from uepp.schemas.llm.extract_terms_from_node import Term, TermsOutput
+
+    text = "Symbology is shown on Standard Plans A10C, A10D and A10F. See the A10G sheet."
+    names = ["Standard Plan A10D", "Standard Plan A10F", "Standard Plan A10G", "Standard Plan A10", "Symbology A10D"]
+    out = TermsOutput(node_id="n", terms=[Term(text=n, kind="term", quote=text) for n in names])
+    assert [t.text for t in split_terms(text, out)[0]] == ["Standard Plan A10D", "Standard Plan A10F"]

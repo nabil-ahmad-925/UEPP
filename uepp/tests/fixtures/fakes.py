@@ -10,6 +10,8 @@ TERMS = ["stopping sight distance", "passing sight distance", "design speed", "s
 def default_answer(step: str, p: dict) -> dict:
     if step == "classify_node_role":
         return {"node_id": p["node_id"], "role": "requirement"}
+    if step == "check_rule_wording":
+        return {"item_id": p["item_id"], "is_rule": True, "reason": "-"}
     if step == "classify_node_roles":
         return {"roles": [{"node_id": n["node_id"], "role": "requirement"} for n in p["nodes"]]}
     if step == "extract_terms_from_node":

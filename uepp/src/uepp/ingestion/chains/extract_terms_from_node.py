@@ -1,3 +1,5 @@
+import re
+
 from uepp.ingestion.chains.base import AIStep, require
 from uepp.llm.prompts.extract_terms_from_node import SYSTEM
 from uepp.schemas.llm.extract_terms_from_node import Term, TermsOutput
@@ -9,10 +11,23 @@ def _plain(text: str) -> str:
     return " ".join(squash(text).replace('"', "").split()).lower()
 
 
+_CODE = r"[a-z]{0,4}\d(?:[a-z0-9]|[.\-](?=\d))*"
+
+
+def _shortened_in(term: str, quote: str) -> bool:
+    """"Standard Plan A10D" is written as "Standard Plan A10C and A10D": the name is shared by the list."""
+    name, _, code = term.rpartition(" ")
+    if not name or not re.fullmatch(_CODE, code):
+        return False
+    others = rf"(?:{_CODE}(?:, ?(?:and |or )?| (?:and|or|&) ))+"
+    return bool(re.search(rf"\b{re.escape(name)}s? {others}{re.escape(code)}(?![a-z0-9]|[.\-]\d)", quote))
+
+
 def problem_with(term: Term, node_text: str) -> str | None:
     if not quote_in(term.quote, node_text):
         return f"quote not in node: {term.quote!r}"
-    if not _plain(term.text) or _plain(term.text) not in _plain(term.quote):
+    name, quote = _plain(term.text), _plain(term.quote)
+    if not name or not (name in quote or _shortened_in(name, quote)):
         return f"term not in quote: {term.text!r}"
     return None
 

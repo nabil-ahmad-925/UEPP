@@ -132,3 +132,13 @@ def test_unnumbered_and_wrapped_headings_are_headings():
     assert body.section_number == "1-1.2"
     assert body.section_path[-1]["title"] == "Application of Plan Preparation Standards"
     assert find(nodes, "local facilities", "paragraph")
+
+
+def test_a_hyphen_that_belongs_to_the_word_survives_a_line_break():
+    enabled = AppConfig().ingestion["repairs"]
+    for raw, expected in (("A face-to-\nface meeting", "A face-to-face meeting"),
+                          ("See Section 2-\n1.2 of this", "See Section 2-1.2 of this"),
+                          ("the require-\nment", "the requirement")):
+        chars, log = repair_text([Char(c) for c in raw], enabled)
+        assert text_of(chars) == expected
+        assert replay(raw, log) == expected

@@ -24,6 +24,7 @@ repairs:
   - ligature
   - soft_hyphen
   - control_char
+  - compound_break
   - line_break_hyphen
   - line_join
   - nbsp

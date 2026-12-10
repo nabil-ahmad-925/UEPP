@@ -1,6 +1,8 @@
 """Cases shaped like T19, on constructed data. The real T19 needs UEPP's manuals."""
 from uepp.config.settings import AppConfig
-from uepp.services.classification_service import check_authority_model, classify_requirement
+from uepp.services.classification_service import (
+    check_authority_model, classify_requirement, drop_non_rules, rule_wording_payloads,
+)
 
 CONFIG = AppConfig().ingestion
 
@@ -101,3 +103,22 @@ def test_formatting_does_not_decide_headings_mixed_marks_or_contradicting_words(
 def test_word_match_keeps_its_basis():
     result = classify(node("n", "The designer should confer.", "1", underline=True), rows=[], model=WORD_MODEL)[0]
     assert (result["requirement_class"], result["class_basis"]) == ("underlined", "defining_word")
+
+
+def test_each_bullet_is_judged_on_its_own():
+    text = "● Use one model per file ● The foot unit must be defined ● Use the supplied library"
+    results = classify(node("list", text, "2-1.1", kind="list_item"), rows=[], model=WORD_MODEL)
+    assert [r["clause_text"] for r in results] == ["● The foot unit must be defined"]
+
+
+def test_a_rejected_key_word_match_loses_its_class_and_nothing_else_changes():
+    intro = node("intro", "Topics covered:", "2-1.1")
+    topic = node("topic", "How staging must be shown. Plans must follow this manual.", "2-1.1")
+    clauses = classify_requirement([intro, topic], WORD_MODEL, CONFIG["classification"], CONFIG["modal_words"])
+    payloads = rule_wording_payloads(clauses, [intro, topic])
+    assert [p["item_id"] for p in payloads] == ["topic#0", "topic#1"]
+    assert payloads[0]["list_introduction"] == "Topics covered:"
+    first, second = drop_non_rules(clauses, {"topic#0": "a topic"})
+    assert first["class_status"] == "UNRESOLVED" and first["requirement_class"] is None
+    assert first["unresolved_reason"] == "not a rule: a topic"
+    assert second == clauses[1]

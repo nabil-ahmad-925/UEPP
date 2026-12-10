@@ -8,7 +8,7 @@ from uepp.repositories.clauses import save_authority_models, save_clauses
 from uepp.repositories.nodes import save_nodes, save_pages, save_repairs, update_bm25_synced, update_embeddings
 from uepp.core.ids import make_id, sha256_bytes
 from uepp.core.tenant import ownership
-from uepp.ingestion.chains import classify_node_role, discover_authority_model
+from uepp.ingestion.chains import check_rule_wording, classify_node_role, discover_authority_model
 from uepp.ingestion.batching import chunked
 from uepp.ingestion.context import StageContext
 from uepp.schemas.enums import AuthorityStatus, ExtractionMethod, GapKind, NodeKind, Step
@@ -45,7 +45,7 @@ def process_segment(ctx: StageContext) -> SegmentResult:
         authority_job = pool.submit(discover_authority, ctx, nodes)
         roles_job.result()
         authority = authority_job.result()
-    clauses = classify_clauses(ctx, nodes, authority)
+    clauses = check_wording(ctx, nodes, classify_clauses(ctx, nodes, authority))
     cross_check = cross_check_clauses(ctx, clauses)
 
     clause_rows = build_clause_rows(ctx, clauses)
@@ -226,13 +226,21 @@ def discover_authority(ctx: StageContext, nodes: list[dict]) -> dict:
     return authority
 
 
-# --- Clauses (code rules, no AI) ---
+# --- Clauses (code rules, then AI may reject a key-word match) ---
 
 
 def classify_clauses(ctx: StageContext, nodes: list[dict], authority: dict) -> list[dict]:
     config = ctx.config.ingestion
     clauses = classification.classify_requirement(nodes, authority, config["classification"], config["modal_words"])
     return classification.check_authority_model(clauses, authority)
+
+
+def check_wording(ctx: StageContext, nodes: list[dict], clauses: list[dict]) -> list[dict]:
+    """A key word such as "may" also appears in plain description. Without a valid answer the class stays."""
+    payloads = classification.rule_wording_payloads(clauses, nodes)
+    results = ctx.ask_ai(check_rule_wording.STEP, payloads, "item_id")
+    not_rules = {r.output.item_id: r.output.reason for r in results if r.output and not r.output.is_rule}
+    return classification.drop_non_rules(clauses, not_rules)
 
 
 def cross_check_clauses(ctx: StageContext, clauses: list[dict]) -> dict:

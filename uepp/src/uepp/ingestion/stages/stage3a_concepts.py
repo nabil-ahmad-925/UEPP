@@ -29,6 +29,7 @@ class ConceptData:
     registry: list[dict]               # concepts that already exist
     visible_nodes: dict[str, dict]     # every node this tenant may see, by node_id
     texts: dict[str, str]              # node_id -> clean text
+    introductions: dict[str, str]      # list item node_id -> the node that introduces its list
 
 
 @dataclass
@@ -74,7 +75,8 @@ def load(ctx: StageContext) -> ConceptData:
         registry = select_concept_registry(session, ctx.scope)
         visible_nodes = {n["node_id"]: n for n in select_visible_nodes(session, ctx.scope)}
     texts = {node_id: n["clean_text"] for node_id, n in visible_nodes.items()}
-    return ConceptData(nodes, registry, visible_nodes, texts)
+    introductions = concepts.list_introductions(list(visible_nodes.values()))
+    return ConceptData(nodes, registry, visible_nodes, texts, introductions)
 
 
 # --- Terms and their names ---
@@ -94,7 +96,7 @@ def find_term_groups(ctx: StageContext, data: ConceptData) -> list[dict]:
         if dropped:
             ctx.gap(extract_terms_from_node.STEP.name, "invalid_ai_output", node_id, "; ".join(dropped))
         mentions += [{"text": term.text.strip(' "\u201c\u201d'), "quote": term.quote, "node_id": node_id}
-                     for term in terms]
+                     for term in terms if not concepts.is_reference(term.text.strip(' "\u201c\u201d'))]
 
     groups = concepts.group_terms(mentions, ctx.config.budgets["concepts"]["fuzzy_group_ratio"])
     for group in groups:
@@ -137,7 +139,8 @@ def describe_group(ctx: StageContext, data: ConceptData, group: dict) -> dict:
     """How one group is shown to the model."""
     return {
         "terms": sorted({m["text"] for m in group["mentions"]} | {group["name"]}),
-        "sources": sources_of(ctx, data, group, "max_passages_for_links"),
+        "sources": concepts.with_introductions(
+            sources_of(ctx, data, group, "max_passages_for_links"), data.introductions, data.texts),
     }
 
 
@@ -183,7 +186,8 @@ def find_merged_groups(compared: list[tuple]) -> dict[str, dict]:
     """group key -> the group it is an alias of."""
     merged: dict[str, dict] = {}
     for first, second, result in compared:
-        if result.output and result.output.relation == "ALIAS":
+        if (result.output and result.output.relation == "ALIAS"
+                and not concepts.different_codes(first["keys"], second["keys"])):
             source, target = (first, second) if not first["existing"] else (second, first)
             if not source["existing"]:
                 merged[source["key"]] = target

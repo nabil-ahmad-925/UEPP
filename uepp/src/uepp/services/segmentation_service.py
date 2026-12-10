@@ -13,7 +13,7 @@ _HEADING = re.compile(
 )
 _SUBHEADING = re.compile(r"^\((?P<mark>\d{1,2}|[a-z])\)\s+(?P<title>\S.*)$")
 _NOT_A_TITLE_END = re.compile(r"[.!?;:,]\W*$")
-_ITEM = re.compile(r"^(?:•|–\s|-\s|\((?:\d{1,2}|[a-zA-Z]|[ivx]+)\)\s|\d{1,2}\.\s|[a-z]\)\s)")
+_ITEM = re.compile(r"^(?:[•●▪■◦]|–\s|-\s|\((?:\d{1,2}|[a-zA-Z]|[ivx]+)\)\s|\d{1,2}\.\s|[a-z]\)\s)")
 _CAPTION = re.compile(rf"^Table\s+(?P<label>{LABEL})(?P<rest>.*)$")
 _FOOTNOTE = re.compile(r"^(?P<marker>\(\d{1,2}\)|\*{1,3}|\d{1,2}/|Notes?:)\s*")
 _TEXT_ROW = re.compile(r"^(?P<index>\d{1,4}(?:\.\d{1,4})+(?:\([A-Za-z0-9]+\))*)\s+(?P<rest>\S.*)$")

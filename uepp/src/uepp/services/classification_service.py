@@ -6,6 +6,7 @@ from uepp.services.quotes import normalize_label
 from uepp.services.text_service import split_clauses
 
 _SENTENCE_END = re.compile(r"[.!?;]\W*$")
+NOT_A_RULE = "not a rule"
 _CLASSIFIABLE = {"paragraph", "list_item", "table_row", "footnote"}
 
 
@@ -299,6 +300,42 @@ def classify_requirement(nodes: list[dict], model: dict, config: dict, modal_wor
                     })
             preceding.append(clause)
     return results
+
+
+def _item_id(clause: dict) -> str:
+    return f"{clause['node_id']}#{clause['ordinal']}"
+
+
+@traceable
+def rule_wording_payloads(clauses: list[dict], nodes: list[dict]) -> list[dict]:
+    """The clauses classed by a key word alone, each with the text that leads up to it."""
+    position = {n["node_id"]: i for i, n in enumerate(nodes)}
+    payloads = []
+    for clause in clauses:
+        if clause["class_basis"] != "defining_word" or clause["matched_index"]:
+            continue
+        at = position[clause["node_id"]]
+        node = nodes[at]
+        before = [n["clean_text"][-300:] for n in nodes[max(at - 3, 0):at]]
+        before.append(node["clean_text"][:clause["start_pos"]][-300:])
+        lead_in = next((n["clean_text"][-300:] for n in reversed(nodes[max(at - 20, 0):at])
+                        if n["clean_text"].endswith(":")), None)
+        payloads.append({
+            "item_id": _item_id(clause), "sentence": clause["clause_text"],
+            "headings": [h["title"] for h in node["section_path"]],
+            "list_introduction": lead_in, "text_before": [t for t in before if t],
+        })
+    return payloads
+
+
+@traceable
+def drop_non_rules(clauses: list[dict], not_rules: dict[str, str]) -> list[dict]:
+    """not_rules: item_id -> why. These lose their class; no clause ever gains or changes one."""
+    return [
+        {**clause, **_unresolved(f"{NOT_A_RULE}: {not_rules[_item_id(clause)]}")}
+        if _item_id(clause) in not_rules else clause
+        for clause in clauses
+    ]
 
 
 @traceable

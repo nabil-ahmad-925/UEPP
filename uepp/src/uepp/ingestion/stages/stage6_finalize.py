@@ -2,6 +2,7 @@
 from uepp.repositories.clauses import select_document_clauses
 from uepp.repositories.nodes import select_index_counts, select_undated_pages
 from uepp.ingestion.context import StageContext
+from uepp.services.classification_service import NOT_A_RULE
 
 
 def process_finalize(ctx: StageContext) -> None:
@@ -24,7 +25,8 @@ def record_unresolved_clauses(ctx: StageContext) -> None:
     with ctx.services.db.session() as session:
         clauses = select_document_clauses(session, ctx.tenant, ctx.document["document_id"])
     for clause in clauses:
-        if clause["class_status"] == "UNRESOLVED":
+        reason = clause["unresolved_reason"] or ""
+        if clause["class_status"] == "UNRESOLVED" and not reason.startswith(NOT_A_RULE):
             ctx.gap("classify_requirement", "ambiguous_class", clause["clause_id"], clause["unresolved_reason"])
 
 

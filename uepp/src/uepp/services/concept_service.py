@@ -8,6 +8,7 @@ from itertools import combinations
 from uepp.core.ids import make_id
 from uepp.core.tenant import PUBLIC_TENANT, ownership
 from uepp.core.tracing import traceable
+from uepp.patterns import LABEL
 
 
 # Sharing only one of these says nothing about whether two names are related.
@@ -25,6 +26,26 @@ def _singular(word: str) -> str:
 @lru_cache(maxsize=100_000)
 def normalize_term(term: str) -> str:
     return " ".join(_singular(w) for w in re.findall(r"[a-z0-9]+", term.lower()))
+
+
+_REFERENCE = re.compile(
+    rf"(?:sections?|chapters?|tables?|figures?|index(?:es)?|topics?|articles?|pages?)\s+{LABEL}", re.IGNORECASE)
+
+
+def is_reference(term: str) -> bool:
+    """A pointer to another place in a manual, such as "Section 2-1.2", names no concept."""
+    return bool(_REFERENCE.fullmatch(term.strip()))
+
+
+def _codes(key: str) -> tuple[str, ...]:
+    """The numbers and codes in a name, such as a10c or 2 1 2."""
+    return tuple(w for w in key.split() if any(c.isdigit() for c in w))
+
+
+def different_codes(first: list[str], second: list[str]) -> bool:
+    """Both names carry numbers or codes and none match, so they are different things."""
+    a, b = ({c for k in keys if (c := _codes(k))} for keys in (first, second))
+    return bool(a and b) and not a & b
 
 
 class _Union:
@@ -52,9 +73,11 @@ def group_terms(mentions: list[dict], fuzzy_ratio: float) -> list[dict]:
     buckets: dict[tuple, list[str]] = {}
     for key in keys:
         words = key.split()
-        union.join(same_words.setdefault(tuple(sorted(words)), key), key)
-        # Near spellings are only compared within one word count and opening, which keeps this fast.
-        buckets.setdefault((len(words), key[:3]), []).append(key)
+        # Word order may differ, but not the order of numbers: section 1-2 is not section 2-1.
+        union.join(same_words.setdefault((tuple(sorted(words)), _codes(key)), key), key)
+        # Near spellings are only compared within one word count, opening and set of codes: one
+        # changed letter in "a10c" names another drawing. This also keeps the comparison fast.
+        buckets.setdefault((len(words), key[:3], _codes(key)), []).append(key)
     for bucket in buckets.values():
         for a, b in combinations(bucket, 2):
             if SequenceMatcher(None, a, b).ratio() >= fuzzy_ratio:
@@ -87,6 +110,31 @@ def match_registry(group: dict, registry: list[dict]) -> dict | None:
 def group_sources(group: dict, node_texts: dict[str, str], limit: int) -> list[dict]:
     ids = list(dict.fromkeys(m["node_id"] for m in group["mentions"]))[:limit]
     return [{"node_id": i, "text": node_texts[i]} for i in ids]
+
+
+def list_introductions(nodes: list[dict]) -> dict[str, str]:
+    """list item node_id -> the node that introduces its list (the text ending in ':' above it)."""
+    found: dict[str, str] = {}
+    intro = document = None
+    for node in sorted(nodes, key=lambda n: (n["document_id"], n["ordinal"])):
+        if node["document_id"] != document:
+            document, intro = node["document_id"], None
+        if node["kind"] == "list_item":
+            if intro:
+                found[node["node_id"]] = intro
+        else:
+            intro = node["node_id"] if node["clean_text"].rstrip().endswith(":") else None
+    return found
+
+
+def with_introductions(sources: list[dict], introductions: dict[str, str], node_texts: dict[str, str]) -> list[dict]:
+    """The same passages, with each list item marked and the passage that introduces it added."""
+    out = {s["node_id"]: dict(s) for s in sources}
+    for source in sources:
+        if intro := introductions.get(source["node_id"]):
+            out[source["node_id"]]["introduced_by"] = intro
+            out.setdefault(intro, {"node_id": intro, "text": node_texts[intro]})
+    return list(out.values())
 
 
 @traceable

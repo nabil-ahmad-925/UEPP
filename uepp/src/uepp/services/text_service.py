@@ -10,6 +10,8 @@ _REPAIRS: dict[str, tuple[str, str]] = {
     "ligature": ("[ﬀ-ﬄ]", ""),
     "soft_hyphen": ("­\n?", ""),
     "control_char": (r"[\x00-\x08\x0b-\x1f\x7f​﻿]", ""),
+    # "face-to-/face" and "Section 2-/1.2" keep their hyphen; only the line break goes.
+    "compound_break": (r"(?:(?<=-[a-z]-)|(?<=-[a-z]{2}-)|(?<=-[a-z]{3}-)|(?<=\d-)) ?\n(?=[a-z0-9])", ""),
     "line_break_hyphen": (r"(?<=[a-z])-\n(?=[a-z])", ""),
     "line_join": (r"\n", " "),
     "nbsp": (" ", " "),
@@ -107,16 +109,18 @@ def explicit_references(text: str) -> list[dict]:
 
 
 _BOUNDARY = re.compile(r"(?<=[.;!?])\s+(?=[A-Z(\"“])")
+_BULLET = re.compile(r"\s+(?=[●•▪■◦]\s)")  # each point of a list is a clause of its own
 _ABBREVIATION = re.compile(r"(?:\b(?:e\.g|i\.e|etc|No|Fig|vs|approx|St|Ave|Dr)\.|\b[A-Z]\.|^\(?[0-9a-zA-Z]\)?\.)$")
 
 
 def split_clauses(text: str) -> list[tuple[int, int]]:
     spans, start = [], 0
-    for match in _BOUNDARY.finditer(text):
-        if _ABBREVIATION.search(text[start : match.start()]):
+    bullets = {m.span() for m in _BULLET.finditer(text)}
+    for first, end in sorted(bullets | {m.span() for m in _BOUNDARY.finditer(text)}):
+        if (first, end) not in bullets and _ABBREVIATION.search(text[start:first]):
             continue
-        spans.append((start, match.start()))
-        start = match.end()
+        spans.append((start, first))
+        start = end
     if start < len(text):
         spans.append((start, len(text)))
     return spans

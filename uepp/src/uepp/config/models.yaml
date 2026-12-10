@@ -13,6 +13,7 @@ tiers:
 steps:
   classify_node_role: small
   classify_node_roles: small   # the batched form of classify_node_role
+  check_rule_wording: mid
   extract_terms_from_node: small
   tag_node_with_concepts: small
   propose_canonical_names: mid

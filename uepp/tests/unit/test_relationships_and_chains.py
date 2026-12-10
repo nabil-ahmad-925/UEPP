@@ -5,7 +5,7 @@ from uepp.ingestion.chains import classify_node_role
 from uepp.ingestion.chains.base import ask_model
 from uepp.llm.factory import ConfigLLMFactory
 from uepp.services import relationship_service as relations
-from uepp.services.concept_service import group_terms
+from uepp.services.concept_service import different_codes, group_terms, is_reference, list_introductions, with_introductions
 
 YES = {"type_ok": "yes", "direction_ok": "yes", "scope_ok": "yes", "conditions_ok": "yes", "reason": "-",
        "evidence_sufficiency": "sufficient"}
@@ -50,6 +50,16 @@ def test_distinct_sight_distances_are_not_grouped():
     assert len(group_terms(mentions, 0.92)) == 3
 
 
+def test_names_with_different_codes_are_not_grouped():
+    mentions = [{"text": t, "quote": t, "node_id": "n"} for t in (
+        "Standard Plan A10C", "Standard Plan A10E", "Standard Plans A10E", "Section 1-2", "Section 2-1")]
+    assert [g["keys"] for g in group_terms(mentions, 0.92)] == [
+        ["section 1 2"], ["section 2 1"], ["standard plan a10c"], ["standard plan a10e"]]
+    assert different_codes(["standard plan a10c"], ["standard plan a10e"])
+    assert not different_codes(["standard plan a10c"], ["a10c"])
+    assert not different_codes(["standard plan"], ["standard plan a10c"])
+
+
 def ask(llm, node_id):
     step = classify_node_role.STEP
     return ask_model(step, llm.structured(step.name, step.schema), {"node_id": node_id, "text": node_id})
@@ -92,3 +102,22 @@ def test_fallback_is_one_tier_up(monkeypatch):
     small = factory.structured("classify_node_role", NodeRoleOutput)
     assert len(small.fallbacks) == 1
     assert not hasattr(factory.structured("classify_pair", NodeRoleOutput), "fallbacks")
+
+
+def test_a_list_item_is_shown_with_the_passage_that_introduces_its_list():
+    def node(i, kind, text):
+        return {"node_id": f"n{i}", "document_id": "d", "ordinal": i, "kind": kind, "clean_text": text}
+
+    nodes = [node(1, "paragraph", "The types of plans are:"), node(2, "list_item", "Layouts"),
+             node(3, "list_item", "Profiles"), node(4, "paragraph", "Other text."), node(5, "list_item", "Loose")]
+    introductions = list_introductions(nodes)
+    assert introductions == {"n2": "n1", "n3": "n1"}
+    texts = {n["node_id"]: n["clean_text"] for n in nodes}
+    shown = with_introductions([{"node_id": "n3", "text": "Profiles"}], introductions, texts)
+    assert shown == [{"node_id": "n3", "text": "Profiles", "introduced_by": "n1"},
+                     {"node_id": "n1", "text": "The types of plans are:"}]
+
+
+def test_a_pointer_to_another_place_is_not_a_concept():
+    assert all(map(is_reference, ("Section 2-1.2", "section 2.6", "Table 9.1A", "Chapter 1")))
+    assert not any(map(is_reference, ("Standard Plan A10C", "cross section", "Section 4 lines", "Plan Preparation")))
