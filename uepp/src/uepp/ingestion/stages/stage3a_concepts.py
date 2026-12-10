@@ -85,8 +85,16 @@ def find_term_groups(ctx: StageContext, data: ConceptData) -> list[dict]:
     payloads = [{"node_id": n["node_id"], "text": n["clean_text"]}
                 for n in data.nodes if n["kind"] != NodeKind.TABLE_CAPTION]
     results = ctx.ask_ai(extract_terms_from_node.STEP, payloads, "node_id")
-    mentions = [{"text": term.text, "quote": term.quote, "node_id": r.output.node_id}
-                for r in results if r.output for term in r.output.terms]
+    mentions = []
+    for result in results:
+        if not result.output:
+            continue
+        node_id = result.output.node_id
+        terms, dropped = extract_terms_from_node.split_terms(result.input["text"], result.output)
+        if dropped:
+            ctx.gap(extract_terms_from_node.STEP.name, "invalid_ai_output", node_id, "; ".join(dropped))
+        mentions += [{"text": term.text.strip(' "\u201c\u201d'), "quote": term.quote, "node_id": node_id}
+                     for term in terms]
 
     groups = concepts.group_terms(mentions, ctx.config.budgets["concepts"]["fuzzy_group_ratio"])
     for group in groups:

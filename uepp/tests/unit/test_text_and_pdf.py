@@ -114,3 +114,21 @@ def test_text_that_does_not_repeat_stays_in_the_body():
     pages, nodes, _ = segment(_pages_with_running_header(header=False))
     assert len([n for n in nodes if "Body text" in text_of(n.chars)]) == 4
     assert not any("Body text" in " ".join(p.margin_lines) for p in pages)
+
+
+def test_unnumbered_and_wrapped_headings_are_headings():
+    writer = Writer()
+    writer.text("1-1.2 Application of Plan Preparation", bold=True)
+    writer.text("Standards", bold=True, gap=12)
+    writer.text("The plans follow these rules.", gap=30)
+    writer.text("Master Design File", bold=True, gap=30)
+    writer.text("It holds the design.", gap=30)
+    writer.text("All local facilities shall be", bold=True, gap=30)
+    writer.text("designed for the posted speed.", bold=True, gap=12)
+    _, nodes, _ = segment(writer.bytes())
+    headings = [" ".join(text_of(n.chars).split()) for n in nodes if n.kind == "heading"]
+    assert headings == ["1-1.2 Application of Plan Preparation Standards", "Master Design File"]
+    body = find(nodes, "It holds the design")
+    assert body.section_number == "1-1.2"
+    assert body.section_path[-1]["title"] == "Application of Plan Preparation Standards"
+    assert find(nodes, "local facilities", "paragraph")

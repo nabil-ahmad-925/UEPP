@@ -5,6 +5,7 @@ from uepp.core.tracing import traceable
 from uepp.services.quotes import normalize_label
 from uepp.services.text_service import split_clauses
 
+_SENTENCE_END = re.compile(r"[.!?;]\W*$")
 _CLASSIFIABLE = {"paragraph", "list_item", "table_row", "footnote"}
 
 
@@ -112,10 +113,12 @@ def _row_fields(row: dict | None) -> dict:
     }
 
 
-def _classified(method: dict, source: str, *, row: dict | None = None, word: str | None = None) -> dict:
+def _classified(method: dict, source: str, *, row: dict | None = None, word: str | None = None,
+                basis: str | None = None) -> dict:
     return {
         "requirement_class": method["requirement_class"], "class_status": "SOURCE_DEFINED", "unresolved_reason": None,
-        "class_basis": "table_listing" if row else "defining_word", "class_source": source, **_row_fields(row),
+        "class_basis": basis or ("table_listing" if row else "defining_word"), "class_source": source,
+        **_row_fields(row),
         "matched_method": {"type": method["type"], "table_label": method.get("table_label"), "word": word,
                            "source_location": method["source_location"],
                            "formatting": method.get("formatting", "none")},
@@ -145,6 +148,10 @@ class _Classifier:
             and not (table_classes and m["requirement_class"] in marks)
         ]
         self.all_words = [m for m in methods if m["type"] == "words"]
+        # In a manual without tables, the formatting itself can name the class. The rule that
+        # states only the formatting is preferred as the source.
+        self.mark_methods = [] if table_classes else sorted(
+            (m for m in methods if m.get("formatting", "none") != "none"), key=lambda m: m["type"] != "formatting")
         self.sections = {n["node_id"]: n["section_number"] for n in nodes}
 
     def source_of(self, method: dict) -> str:
@@ -153,6 +160,16 @@ class _Classifier:
             return f"Table {normalize_label(method['table_label'])}"
         section = self.sections.get(method["source_location"])
         return f"section {section}" if section else f"node {method['source_location']}"
+
+    def by_formatting(self, clause: str, emphasis: set[str]) -> dict | None:
+        """The method whose formatting the clause carries, when that points to exactly one class.
+
+        Only sentences count: a bold or underlined line without end punctuation is usually a heading.
+        """
+        if len(emphasis) != 1 or not _SENTENCE_END.search(clause):
+            return None
+        found = [m for m in self.mark_methods if m["formatting"] in emphasis]
+        return found[0] if len({m["requirement_class"] for m in found}) == 1 else None
 
     def expected_formatting(self, method: dict) -> str:
         own = method.get("formatting", "none")
@@ -235,6 +252,8 @@ class _Classifier:
             return _unresolved("conflicting word rules: " + ", ".join(sorted(classes)))
         if rejected:
             return rejected
+        if method := self.by_formatting(clause, emphasis):
+            return _classified(method, self.source_of(method), basis="formatting")
         if self.model["status"] != "RESOLVED":
             return _unresolved("authority model unresolved: " + (self.model.get("unresolved_reason") or "no rules"))
         if emphasis:

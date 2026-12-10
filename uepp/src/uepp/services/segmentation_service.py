@@ -12,6 +12,7 @@ _HEADING = re.compile(
     r"^(?:(?:Chapter|Section|Topic|Index|Article)\s+)?(?P<number>\d{1,4}(?:[.\-]\d{1,4})*(?:\([A-Za-z0-9]+\))*)\.?\s+(?P<title>\S.*)$"
 )
 _SUBHEADING = re.compile(r"^\((?P<mark>\d{1,2}|[a-z])\)\s+(?P<title>\S.*)$")
+_NOT_A_TITLE_END = re.compile(r"[.!?;:,]\W*$")
 _ITEM = re.compile(r"^(?:•|–\s|-\s|\((?:\d{1,2}|[a-zA-Z]|[ivx]+)\)\s|\d{1,2}\.\s|[a-z]\)\s)")
 _CAPTION = re.compile(rf"^Table\s+(?P<label>{LABEL})(?P<rest>.*)$")
 _FOOTNOTE = re.compile(r"^(?P<marker>\(\d{1,2}\)|\*{1,3}|\d{1,2}/|Notes?:)\s*")
@@ -82,6 +83,7 @@ class _Builder:
         self.table_rows: list[NodeDraft] = []         # rows of the latest table, awaiting footnotes
         self.table_bottom = 0.0
         self.headers: dict[str, list[str]] = {}
+        self.numbered_heading: NodeDraft | None = None
 
     def add(self, kind: str, chars: list[Char], bbox, **extra) -> NodeDraft:
         node = NodeDraft(
@@ -99,10 +101,40 @@ class _Builder:
         if not self.paragraph:
             return
         chars = _join(self.paragraph)
-        node = self.add(self.kind, chars, _union([l.bbox for l in self.paragraph]))
-        if self.kind == "footnote":
-            self._attach_footnote(node, text_of(chars))
+        bbox = _union([l.bbox for l in self.paragraph])
+        if self.kind == "paragraph" and self._is_title(chars):
+            if not self._continue_heading(chars, bbox, self.paragraph[0].size):
+                self.add("heading", chars, bbox)
+        else:
+            node = self.add(self.kind, chars, bbox)
+            if self.kind == "footnote":
+                self._attach_footnote(node, text_of(chars))
         self.paragraph, self.kind = [], "paragraph"
+
+    def _is_title(self, chars: list[Char]) -> bool:
+        """A short all-bold block that is not a sentence: a heading without a section number.
+
+        The whole block is judged, so the first line of a wrapped bold requirement never counts.
+        """
+        text = " ".join(text_of(chars).split())
+        return (_mostly_bold(chars) and len(text) <= self.layout["heading_max_chars"]
+                and any(c.isalpha() for c in text) and not _NOT_A_TITLE_END.search(text)
+                and not any(re.search(rf"(?i)\b{re.escape(m)}\b", text) for m in self.modals))
+
+    def _continue_heading(self, chars: list[Char], bbox, size: float) -> bool:
+        """Join the second line of a numbered heading that wraps onto two lines."""
+        heading = self.numbered_heading
+        if not heading or not self.nodes or self.nodes[-1] is not heading or heading.pdf_page != self.page.pdf_page:
+            return False
+        if not -size < bbox[1] - heading.bbox[3] <= self.layout["paragraph_gap_ratio"] * size:
+            return False
+        heading.chars = [*heading.chars, Char("\n", True, chars[0].underline, -1), *chars]
+        heading.bbox = _union([heading.bbox, bbox])
+        depth, number, title = self.stack[-1]
+        title = f"{title} {' '.join(text_of(chars).split())}"
+        self.stack[-1] = (depth, number, title)
+        heading.section_path = [*heading.section_path[:-1], {"number": number, "title": title}]
+        return True
 
     def _attach_footnote(self, footnote: NodeDraft, text: str) -> None:
         match = _FOOTNOTE.match(text)
@@ -134,7 +166,7 @@ class _Builder:
         self._close_caption()
         self.caption, self.item_number, self.table_rows, self.text_table = None, None, [], None
         self.stack = [s for s in self.stack if s[0] < depth] + [(depth, number, title.rstrip("."))]
-        self.add("heading", list(line.chars), line.bbox, section_number=number)
+        self.numbered_heading = self.add("heading", list(line.chars), line.bbox, section_number=number)
         return True
 
     def table(self, grid: Grid) -> None:

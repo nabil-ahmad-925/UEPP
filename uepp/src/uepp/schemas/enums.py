@@ -73,6 +73,7 @@ class ClassStatus(StrEnum):
 class ClassBasis(StrEnum):
     TABLE_LISTING = "table_listing"
     DEFINING_WORD = "defining_word"
+    FORMATTING = "formatting"
 
 
 class Stage(StrEnum):

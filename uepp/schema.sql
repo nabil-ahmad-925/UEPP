@@ -115,7 +115,7 @@ CREATE TABLE IF NOT EXISTS requirement_clauses (
   is_underlined boolean NOT NULL,
   modal_word text,
   requirement_class text,
-  class_basis text CHECK (class_basis IN ('table_listing','defining_word')),
+  class_basis text CHECK (class_basis IN ('table_listing','defining_word','formatting')),
   class_source text,
   class_status text NOT NULL
     CHECK (class_status IN ('SOURCE_DEFINED','EVIDENCE_SUPPORTED_INFERENCE','DISCOVERY_CANDIDATE','UNRESOLVED')),

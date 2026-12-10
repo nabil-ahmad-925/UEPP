@@ -71,3 +71,28 @@ def test_search_copy_drops_rows_of_nodes_that_no_longer_exist():
     build_bm25_index(Services, "t", [node("a"), node("b"), node("c"), node("x", "d2")])
     build_bm25_index(Services, "t", [node("a"), node("c")])   # re-run of d1 produced fewer nodes
     assert sorted(Services.bm25.rows) == ["a", "c", "x"]
+
+
+def test_one_bad_term_does_not_lose_the_other_terms():
+    from uepp.ingestion.chains.base import InvalidOutput
+    from uepp.ingestion.chains.extract_terms_from_node import split_terms, validate
+    from uepp.schemas.llm.extract_terms_from_node import Term, TermsOutput
+
+    text = 'Use the "Default" model. A resolution for the "Working Units" is required. Use seed files.'
+
+    def term(name, quote=text):
+        return Term(text=name, kind="term", quote=quote)
+
+    out = TermsOutput(node_id="n", terms=[term("“Working Units”"), term("Default model"), term("seed files"),
+                                          term("invented thing")])
+    good, dropped = split_terms(text, out)
+    assert [t.text for t in good] == ["“Working Units”", "Default model", "seed files"]
+    assert dropped == ["term not in quote: 'invented thing'"]
+    validate({"node_id": "n", "text": text}, out)   # accepted, not asked again
+
+    try:
+        validate({"node_id": "n", "text": text}, TermsOutput(node_id="n", terms=[term("invented thing")]))
+    except InvalidOutput:
+        pass
+    else:
+        raise AssertionError("an answer with no usable term must be asked again")

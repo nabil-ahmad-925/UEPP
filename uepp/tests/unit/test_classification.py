@@ -76,3 +76,28 @@ def test_unresolved_model_never_guesses():
     model = {"status": "UNRESOLVED", "unresolved_reason": "no rules stated", "methods": []}
     result = classify(node("n", "Layers shall be named.", "1.1"), [], model)[0]
     assert result["class_status"] == "UNRESOLVED" and "no rules stated" in result["unresolved_reason"]
+
+
+WORD_MODEL = {"status": "RESOLVED", "unresolved_reason": None, "methods": [
+    method("words", "boldface", formatting="bold", words=["shall", "must"]),
+    method("words", "underlined", formatting="underline", words=["should"]),
+    method("formatting", "underlined", formatting="underline")]}
+
+
+def test_formatting_alone_assigns_the_class_in_a_manual_without_tables():
+    result = classify(node("n", "Do not perpetuate mistakes.", "1", underline=True), rows=[], model=WORD_MODEL)[0]
+    assert (result["requirement_class"], result["class_basis"]) == ("underlined", "formatting")
+    assert result["matched_method"]["type"] == "formatting"
+
+
+def test_formatting_does_not_decide_headings_mixed_marks_or_contradicting_words():
+    for text, marks in (("Master Topographic File", {"bold": True}),
+                        ("Both marks are on this sentence.", {"bold": True, "underline": True}),
+                        ("The plans must show it.", {"underline": True})):
+        result = classify(node("n", text, "1", **marks), rows=[], model=WORD_MODEL)[0]
+        assert result["class_status"] == "UNRESOLVED", text
+
+
+def test_word_match_keeps_its_basis():
+    result = classify(node("n", "The designer should confer.", "1", underline=True), rows=[], model=WORD_MODEL)[0]
+    assert (result["requirement_class"], result["class_basis"]) == ("underlined", "defining_word")

@@ -156,7 +156,6 @@ def _grid(horizontal, vertical, lines: list[Line], tol: float) -> tuple[Grid, se
     return Grid((xs[0], ys[0], xs[-1], ys[-1]), rows, spanned), used
 
 
-@traceable
 def _repeated_margins(texts: list[list[tuple[str, float]]], height: float, layout: dict) -> list[set[int]]:
     """Per page, the indexes of lines that are a running header or footer.
 
@@ -181,6 +180,7 @@ def _repeated_margins(texts: list[list[tuple[str, float]]], height: float, layou
     return found
 
 
+@traceable
 def extract_pages(pdf: bytes, config: dict) -> list[Page]:
     layout, grid_cfg, ul = config["layout"], config["grid"], config["underline"]
     pages = []
