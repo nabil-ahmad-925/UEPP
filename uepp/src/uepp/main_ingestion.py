@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from uepp.api import routes_health, routes_ingestion
+from uepp.api import routes_documents, routes_health, routes_ingestion
 from uepp.api.errors import register_error_handlers
 from uepp.config.settings import get_settings
 from uepp.core.logging import configure_logging
@@ -28,6 +28,7 @@ def create_app(services: Services | None = None) -> FastAPI:
     register_error_handlers(app)
     app.include_router(routes_health.router)
     app.include_router(routes_ingestion.router)
+    app.include_router(routes_documents.router)
     return app
 
 

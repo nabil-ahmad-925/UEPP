@@ -1,8 +1,12 @@
 """Pages, repair log and source nodes."""
 from typing import Iterable
 
-from sqlalchemy import bindparam, func, select, true, update
-from sqlalchemy.orm import Session, aliased
+import numpy as np
+from pgvector.psycopg.vector import register_vector_info
+from psycopg.types import TypeInfo
+
+from sqlalchemy import bindparam, func, select, update
+from sqlalchemy.orm import Session
 
 from uepp.core.tenant import Scope
 from uepp.repositories.base import fetch_all, fetch_one, upsert_rows
@@ -63,6 +67,24 @@ def select_document_nodes(session: Session, tenant: str, document_id: str) -> li
         .where(SourceNode.tenant_id == tenant, SourceNode.document_id == document_id)
         .order_by(SourceNode.ordinal)
     ))
+
+
+def select_node_page(session: Session, scope: Scope, document_id: str, *, offset: int, limit: int,
+                     kind: str | None = None, text: str | None = None) -> tuple[int, list[dict]]:
+    """One page of a document's nodes in reading order, and how many nodes match in all."""
+    conditions = [SourceNode.tenant_id.in_(scope.tenants), SourceNode.document_id == document_id]
+    if kind:
+        conditions.append(SourceNode.kind == kind)
+    if text:
+        conditions.append(SourceNode.clean_text.icontains(text, autoescape=True))
+    total = session.scalar(select(func.count()).select_from(SourceNode).where(*conditions)) or 0
+    rows = fetch_all(session, (
+        select(SourceNode.node_id, SourceNode.ordinal, SourceNode.kind, SourceNode.pdf_page,
+               SourceNode.printed_page, SourceNode.section_number, SourceNode.role,
+               SourceNode.analysis_level, SourceNode.clean_text)
+        .where(*conditions).order_by(SourceNode.ordinal).offset(offset).limit(limit)
+    ))
+    return total, rows
 
 
 def select_visible_nodes(session: Session, scope: Scope) -> list[dict]:
@@ -131,24 +153,48 @@ def select_vector_matches(session: Session, scope: Scope, vector: list[float], m
 
 
 def select_neighbours(session: Session, scope: Scope, document_id: str, top_k: int, minimum: float) -> list[dict]:
-    """Nearest visible nodes for every node of one document."""
-    node = aliased(SourceNode)    # a node of this document
-    other = aliased(SourceNode)   # any visible node
-    distance = other.embedding.cosine_distance(node.embedding)
+    """Nearest visible non-heading nodes for every node of one document.
 
-    # For each node, its top_k closest nodes (a LATERAL subquery).
-    nearest = (
-        select(other.node_id, (1 - distance).label("score"))
-        .where(other.tenant_id.in_(scope.tenants), other.node_id != node.node_id,
-               other.embedding_model == node.embedding_model, other.kind != NodeKind.HEADING)
-        .order_by(distance, other.node_id)
-        .limit(top_k)
-        .correlate(node)
-        .lateral("nearest")
-    )
-    return fetch_all(session, (
-        select(node.node_id.label("source_id"), nearest.c.node_id.label("target_id"), nearest.c.score)
-        .join(nearest, true())
-        .where(node.tenant_id == scope.tenant_id, node.document_id == document_id, node.embedding.is_not(None),
-               node.kind != NodeKind.HEADING, nearest.c.score >= minimum)
-    ))
+    Compared here and not in SQL: without a vector index the database compares every node with every other,
+    which for thousands of nodes runs past its statement timeout. One matrix product takes seconds.
+    """
+    rows = _embedding_rows(session, scope.tenants)
+    found = []
+    for model in {row["embedding_model"] for row in rows}:
+        group = [row for row in rows if row["embedding_model"] == model]
+        found += _nearest(group, document_id, scope.tenant_id, top_k, minimum)
+    return found
+
+
+def _embedding_rows(session: Session, tenants: list[str]) -> list[dict]:
+    """Every non-heading node with an embedding. Fetched in binary: as text, 3,000 nodes take over a minute."""
+    connection = session.connection().connection.driver_connection
+    with connection.cursor(binary=True) as cursor:
+        register_vector_info(cursor, TypeInfo.fetch(connection, "vector"))   # this cursor only
+        cursor.execute(
+            "SELECT node_id, document_id, tenant_id, embedding_model, embedding FROM source_nodes "
+            "WHERE tenant_id = ANY(%s) AND kind <> %s AND embedding IS NOT NULL ORDER BY node_id",
+            (tenants, NodeKind.HEADING.value))
+        return [{"node_id": str(node_id), "document_id": str(document_id), "tenant_id": tenant_id,
+                 "embedding_model": model, "embedding": vector.to_numpy()}
+                for node_id, document_id, tenant_id, model, vector in cursor.fetchall()]
+
+
+def _nearest(group: list[dict], document_id: str, tenant_id: str, top_k: int, minimum: float) -> list[dict]:
+    ids = [row["node_id"] for row in group]
+    vectors = np.asarray([row["embedding"] for row in group], dtype=np.float32)
+    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+    vectors /= np.where(norms == 0, 1, norms)
+    mine = [i for i, row in enumerate(group) if row["document_id"] == document_id and row["tenant_id"] == tenant_id]
+    found = []
+    for start in range(0, len(mine), 500):
+        chunk = mine[start:start + 500]
+        scores = vectors[chunk] @ vectors.T                      # cosine similarity, chunk x all nodes
+        scores[np.arange(len(chunk)), chunk] = -np.inf           # a node is not its own neighbour
+        for row, i in enumerate(chunk):
+            best = np.argpartition(scores[row], -top_k)[-top_k:] if len(ids) > top_k else np.arange(len(ids))
+            # highest score first; equal scores by node id, like ORDER BY distance, node_id
+            for j in sorted(best, key=lambda j: (-scores[row, j], ids[j])):
+                if scores[row, j] >= minimum:
+                    found.append({"source_id": ids[i], "target_id": ids[j], "score": float(scores[row, j])})
+    return found

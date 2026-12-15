@@ -1,11 +1,11 @@
 from typing import Iterable
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from uepp.core.tenant import Scope
 from uepp.repositories.base import fetch_all, fetch_one, upsert_rows
-from uepp.repositories.models import Document
+from uepp.repositories.models import Document, DocumentPage, SourceNode
 
 
 def save_documents(session: Session, tenant: str, rows: Iterable[dict], *, update: bool = True) -> None:
@@ -32,3 +32,16 @@ def select_visible_documents(session: Session, scope: Scope) -> list[dict]:
         .where(Document.tenant_id.in_(scope.tenants))
         .order_by(Document.created_at)
     ))
+
+
+def select_document_counts(session: Session, scope: Scope) -> dict[str, dict[str, int]]:
+    """document_id -> how many pages and nodes it has."""
+    counts: dict[str, dict[str, int]] = {}
+    for key, model in (("pages", DocumentPage), ("nodes", SourceNode)):
+        rows = fetch_all(session, (
+            select(model.document_id, func.count().label("n"))
+            .where(model.tenant_id.in_(scope.tenants)).group_by(model.document_id)
+        ))
+        for row in rows:
+            counts.setdefault(str(row["document_id"]), {})[key] = row["n"]
+    return counts

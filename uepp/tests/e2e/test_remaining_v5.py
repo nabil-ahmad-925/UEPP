@@ -125,3 +125,66 @@ def test_running_run_gives_409_and_errors_hide_details(services):
             conn.execute("UPDATE ingestion_runs SET updated_at = now() - interval '1 day'")
         services.bm25.fail = False
         assert client.post(url, headers=headers).status_code == 202   # a stale run can be taken over
+
+
+def test_documents_list_and_node_pages(services):
+    with TestClient(create_app(services)) as client:
+        headers = token(services, "client-a")
+        created = upload(client, services).json()
+        listed = client.get("/documents", headers=headers).json()
+        assert [d["document_id"] for d in listed] == [created["document_id"]]
+        assert listed[0]["run"]["status"] == "complete"
+
+        url = f"/documents/{created['document_id']}/nodes"
+        everything = client.get(url, headers=headers).json()
+        assert everything["total"] == len(everything["nodes"]) > 2
+        assert [n["ordinal"] for n in everything["nodes"]] == sorted(n["ordinal"] for n in everything["nodes"])
+
+        page = client.get(url, params={"offset": 1, "limit": 1}, headers=headers).json()
+        assert page["total"] == everything["total"] and page["nodes"] == everything["nodes"][1:2]
+        assert client.get(url, params={"q": "zzz-not-there"}, headers=headers).json()["total"] == 0
+        assert client.get(url, params={"limit": 0}, headers=headers).status_code == 422
+        # another client sees neither the list nor the nodes
+        other = token(services, "client-b")
+        assert client.get("/documents", headers=other).json() == []
+        assert client.get(url, headers=other).status_code == 404
+
+
+def test_review_pages_list_concepts_rules_relationships_and_gaps(services):
+    with TestClient(create_app(services)) as client:
+        headers = token(services, "client-a")
+        document_id = upload(client, services).json()["document_id"]
+        base = f"/documents/{document_id}"
+
+        def get(path, **params):
+            response = client.get(base + path, params=params, headers=headers)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        concepts = get("/concepts")
+        assert concepts["total"] == len(concepts["items"]) and concepts["total"] > 0
+        first = concepts["items"][0]
+        assert first["canonical_name"] and isinstance(first["aliases"], list) and first["mentions"] > 0
+        assert get(f"/concepts/{first['concept_id']}")[0]["quote"]
+        assert get("/concepts", q="zzz-not-there")["total"] == 0
+
+        clauses = get("/clauses")
+        assert clauses["total"] > 0 and "view" in clauses["facets"]
+        for view in clauses["facets"]["view"]:
+            assert get("/clauses", view=view)["total"] == clauses["facets"]["view"][view]
+
+        relationships = get("/relationships")
+        assert relationships["total"] == sum(relationships["facets"]["type"].values())
+        for item in relationships["items"]:
+            assert item["source_text"] and item["target_text"]
+        if relationships["facets"]["type"]:
+            kind = next(iter(relationships["facets"]["type"]))
+            assert all(i["type"] == kind for i in get("/relationships", type=kind)["items"])
+
+        gaps = get("/gaps")
+        assert gaps["total"] == sum(gaps["facets"]["kind"].values())
+
+        # another client sees none of it
+        other = token(services, "client-b")
+        for path in ("/concepts", "/clauses", "/relationships", "/gaps"):
+            assert client.get(base + path, headers=other).status_code == 404

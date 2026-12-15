@@ -14,6 +14,7 @@ class Storage(Protocol):
 
     def save(self, path: str, data: bytes) -> None: ...
     def load(self, path: str) -> bytes: ...
+    def delete(self, path: str) -> None: ...
 
 
 class LocalStorage:
@@ -34,6 +35,9 @@ class LocalStorage:
     def load(self, path: str) -> bytes:
         return self._resolve(path).read_bytes()
 
+    def delete(self, path: str) -> None:
+        self._resolve(path).unlink(missing_ok=True)
+
 
 class SupabaseStorage:
     def __init__(self, url: str, key: str, bucket: str):
@@ -48,6 +52,11 @@ class SupabaseStorage:
         response = httpx.get(f"{self.base}/{quote(path)}", headers=self.headers, timeout=120)
         response.raise_for_status()
         return response.content
+
+    def delete(self, path: str) -> None:
+        response = httpx.delete(f"{self.base}/{quote(path)}", headers=self.headers, timeout=60)
+        if response.status_code != 404:   # a file that is already gone is fine
+            response.raise_for_status()
 
 
 def build_storage(settings: Settings) -> Storage:

@@ -153,8 +153,9 @@ def build_node_row(ctx: StageContext, draft: NodeDraft, cleaned_chars: list, nod
 
 def build_repair_rows(ctx: StageContext, node_id: str, repair_log: list[dict]) -> list[dict]:
     return [
-        RepairRow(repair_id=make_id(node_id, "repair", repair["seq"]), node_id=node_id,
-                  **document_columns(ctx), **repair).model_dump()
+        RepairRow(repair_id=make_id(node_id, "repair", repair["seq"]), node_id=node_id, **document_columns(ctx),
+                  # Postgres rejects NUL. A space, as in the node's raw_text, so the log still replays.
+                  **{**repair, "before_text": repair["before_text"].replace("\x00", " ")}).model_dump()
         for repair in repair_log
     ]
 

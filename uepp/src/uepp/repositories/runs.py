@@ -3,6 +3,7 @@ from datetime import timedelta
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
 from uepp.core.tenant import Scope
@@ -33,6 +34,18 @@ def select_latest_run(session: Session, scope: Scope, document_id: str) -> Inges
         .limit(1)
     )
     return session.scalar(query, execution_options={"populate_existing": True})
+
+
+def select_latest_runs(session: Session, scope: Scope) -> list[IngestionRun]:
+    """The newest run of every visible document, newest upload first."""
+    query = (
+        select(IngestionRun)
+        .ext(distinct_on(IngestionRun.document_id))
+        .where(IngestionRun.tenant_id.in_(scope.tenants))
+        .order_by(IngestionRun.document_id, IngestionRun.created_at.desc())
+    )
+    runs = list(session.scalars(query, execution_options={"populate_existing": True}))
+    return sorted(runs, key=lambda run: run.created_at, reverse=True)
 
 
 def update_run_claim(session: Session, tenant: str, run_id: str, token: str, stale_minutes: int,

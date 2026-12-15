@@ -1,5 +1,8 @@
+from types import SimpleNamespace
+
 from tests.fixtures.pdfs import Writer, manual
 from uepp.config.settings import AppConfig
+from uepp.ingestion.stages.stage2_segment import build_repair_rows
 from uepp.schemas.ingestion import Char
 from uepp.services.pdf_service import extract_pages
 from uepp.services.segmentation_service import build_nodes
@@ -142,3 +145,13 @@ def test_a_hyphen_that_belongs_to_the_word_survives_a_line_break():
         chars, log = repair_text([Char(c) for c in raw], enabled)
         assert text_of(chars) == expected
         assert replay(raw, log) == expected
+
+
+def test_repair_rows_hold_no_nul_and_still_replay():
+    raw = "Design\x00 speed"
+    _, log = repair_text([Char(c) for c in raw], CONFIG["repairs"])
+    document = {"source_owner": "o", "ingestion_run_id": "r", "document_id": "d", "edition": "e"}
+    rows = build_repair_rows(SimpleNamespace(document=document), "n", log)
+
+    assert not any("\x00" in row["before_text"] + row["after_text"] for row in rows)
+    assert replay(raw.replace("\x00", " "), rows) == "Design speed"

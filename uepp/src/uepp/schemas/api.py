@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -29,6 +30,53 @@ class RunResponse(BaseModel):
     gaps: dict[str, int]
     created_at: datetime
     updated_at: datetime
+
+
+class DocumentListItem(BaseModel):
+    document_id: str
+    title: str
+    file_name: str
+    edition: str
+    pages: int
+    nodes: int
+    created_at: datetime
+    run: RunResponse
+
+
+class DeleteResponse(BaseModel):
+    document_id: str
+    title: str
+    deleted: dict[str, int]       # rows removed, by table
+    warnings: list[str]           # clean-up outside the database that did not work
+
+
+class NodeItem(BaseModel):
+    node_id: str
+    ordinal: int
+    kind: str
+    pdf_page: int
+    printed_page: str | None
+    section_number: str | None
+    role: str | None
+    analysis_level: str
+    clean_text: str
+
+
+class NodePage(BaseModel):
+    total: int
+    offset: int
+    limit: int
+    nodes: list[NodeItem]
+
+
+class ItemPage(BaseModel):
+    """One page of rows for a review screen, with how many of each kind there are (for the filters)."""
+
+    total: int
+    offset: int
+    limit: int
+    items: list[dict[str, Any]]
+    facets: dict[str, dict[str, int]]
 
 
 class ErrorBody(BaseModel):
