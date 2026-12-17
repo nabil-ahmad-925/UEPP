@@ -8,6 +8,7 @@ Stage 1 (register) happens at upload, in services/document_service.py.
 import time
 import uuid
 
+from langsmith import trace
 from sqlalchemy.orm import Session
 
 from uepp.repositories.documents import select_document
@@ -20,7 +21,6 @@ from uepp.core.errors import Conflict, NotFound
 from uepp.core.ids import make_id
 from uepp.core.logging import get_logger
 from uepp.core.tenant import Scope, ownership
-from uepp.core.tracing import traceable
 from uepp.ingestion.context import Services, StageContext
 from uepp.ingestion.stages.stage2_segment import process_segment, store_segment
 from uepp.ingestion.stages.stage3a_concepts import process_concepts, store_concepts
@@ -45,7 +45,6 @@ def remaining_stages(stage_done: str | None) -> list[Stage]:
     return stages[stages.index(done) + 1 :]
 
 
-@traceable
 def run_ingestion(services: Services, scope: Scope, run_id: str, *, force: bool = False,
                   stop_after: str | None = None) -> IngestionRun:
     """Run or resume a document from the first stage not yet done."""
@@ -97,25 +96,34 @@ def run_stage(ctx: StageContext) -> None:
     try:
         log.debug("run %s: stage %s", ctx.run.run_id, ctx.stage)
         start = time.perf_counter()
-        if ctx.stage == Stage.SEGMENT:
-            run_segment_stage(ctx)
-        elif ctx.stage == Stage.CONCEPTS:
-            run_concepts_stage(ctx)
-        elif ctx.stage == Stage.TAG:
-            run_tag_stage(ctx)
-        elif ctx.stage == Stage.QUEUE:
-            run_queue_stage(ctx)
-        elif ctx.stage == Stage.PAIRS:
-            run_pairs_stage(ctx)
-        elif ctx.stage == Stage.RELATIONSHIPS:
-            run_relationships_stage(ctx)
-        elif ctx.stage == Stage.FINALIZE:
-            run_finalize_stage(ctx)
-        print_stage_time(ctx.stage, start)
+        db_start = ctx.services.db.seconds, ctx.services.db.sessions
+        # Each stage is its own LangSmith trace: one trace for a whole document passes LangSmith's 100,000-run limit.
+        with trace(f"ingestion:{ctx.stage}", "chain", parent="ignore",
+                   metadata={"run_id": ctx.run.run_id, "document_id": ctx.run.document_id},
+                   tags=[f"run:{ctx.run.run_id}"]):
+            dispatch_stage(ctx)
+        print_stage_time(ctx, start, db_start)
     except Exception as exc:
         log.exception("run %s failed at stage %s", ctx.run.run_id, ctx.stage)
         mark_failed(ctx, exc)
         raise
+
+
+def dispatch_stage(ctx: StageContext) -> None:
+    if ctx.stage == Stage.SEGMENT:
+        run_segment_stage(ctx)
+    elif ctx.stage == Stage.CONCEPTS:
+        run_concepts_stage(ctx)
+    elif ctx.stage == Stage.TAG:
+        run_tag_stage(ctx)
+    elif ctx.stage == Stage.QUEUE:
+        run_queue_stage(ctx)
+    elif ctx.stage == Stage.PAIRS:
+        run_pairs_stage(ctx)
+    elif ctx.stage == Stage.RELATIONSHIPS:
+        run_relationships_stage(ctx)
+    elif ctx.stage == Stage.FINALIZE:
+        run_finalize_stage(ctx)
 
 
 def run_segment_stage(ctx: StageContext) -> None:
@@ -165,10 +173,33 @@ def run_finalize_stage(ctx: StageContext) -> None:
         finish_stage(session, ctx)
 
 
-def print_stage_time(stage: Stage, start: float) -> None:
-    """One line with a stage's total time. print, not log, so that the line starts with the marks."""
+def print_stage_time(ctx: StageContext, start: float, db_start: tuple[float, int]) -> None:
+    """A stage's total time and where it went. print, not log, so that the lines start with the marks."""
+    stage, total = ctx.stage, time.perf_counter() - start
     bar = ("=" if stage == Stage.QUEUE else "$") * 20
-    print(f"{bar} {STAGE_NAMES[stage]} stage total time: {time.perf_counter() - start:.2f} s {bar}", flush=True)
+    print(f"{bar} {STAGE_NAMES[stage]} stage total time: {total:.2f} s {bar}", flush=True)
+    for line in stage_breakdown(ctx, total, db_start):
+        print(line, flush=True)
+    log.info("run %s stage %s: %.1f s", ctx.run.run_id, STAGE_NAMES[stage], total)
+
+
+def stage_breakdown(ctx: StageContext, total: float, db_start: tuple[float, int]) -> list[str]:
+    """Lines saying how many seconds went to the database, to waiting for the AI, and to everything else.
+
+    AI steps of one stage may run at the same time, so their seconds can add up to more than the total.
+    """
+    db = ctx.services.db
+    db_seconds, sessions = db.seconds - db_start[0], db.sessions - db_start[1]
+    ai = {k[3:]: v for k, v in ctx.times.items() if k.startswith("ai:")}
+    work = {k: v for k, v in ctx.times.items() if not k.startswith("ai:")}
+    ai_seconds = sum(v[1] for v in ai.values())
+    lines = [f"    database: {db_seconds:.1f} s in {sessions} sessions | AI questions: {ai_seconds:.1f} s"
+             f" (may overlap) | rest: code, waiting, search copy"]
+    for name, (calls, seconds) in sorted(ai.items(), key=lambda kv: -kv[1][1]):
+        lines.append(f"    ai   {name:34s} {calls:5d} calls  {seconds:7.1f} s")
+    for name, (calls, seconds) in sorted(work.items(), key=lambda kv: -kv[1][1]):
+        lines.append(f"    work {name:34s} {calls:5d} x      {seconds:7.1f} s")
+    return lines
 
 
 def finish_stage(session: Session, ctx: StageContext) -> None:

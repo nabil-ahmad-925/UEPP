@@ -161,23 +161,41 @@ def _repeated_margins(texts: list[list[tuple[str, float]]], height: float, layou
 
     A running header repeats at the same height on several pages, apart from digits (page numbers,
     chapter numbers). Such lines belong to the margin even when they sit below the fixed zone.
+    Big manuals change the header with every chapter, so the line only has to repeat on a few pages
+    close together (`repeat_min_pages` pages within `repeat_window` pages), not on half of the manual.
     """
     band = layout["repeat_zone"] * height
-    needed = max(layout["repeat_min_pages"], -(-len(texts) // 2))
+    needed = layout["repeat_min_pages"]
+    window = layout["repeat_window"]
     found: list[set[int]] = [set() for _ in texts]
-    if len(texts) < layout["repeat_min_pages"]:
+    if len(texts) < needed:
         return found
     key = lambda text: " ".join(re.sub(r"\d+", "", text).lower().split())
     keyed = [[(key(t), y) for t, y in page] for page in texts]
+    where: dict[str, list[tuple[int, float]]] = {}      # line text -> (page, height) for every page it is on
+    for number, page in enumerate(keyed):
+        for text, y in page:
+            if text:
+                where.setdefault(text, []).append((number, y))
     for number, page in enumerate(keyed):
         for index, (text, y) in enumerate(page):
             if not text or not (y < band or y > height - band):
                 continue
-            pages_with = sum(any(t == text and abs(y - other) <= layout["repeat_tolerance"] for t, other in rest)
-                             for rest in keyed)
-            if pages_with >= needed:
+            pages = sorted({n for n, other in where[text] if abs(y - other) <= layout["repeat_tolerance"]})
+            if _in_run(pages, number, needed, window):
                 found[number].add(index)
     return found
+
+
+def _in_run(pages: list[int], number: int, needed: int, window: int) -> bool:
+    """True when `number` is one of `needed` pages (from `pages`) that fit inside `window` pages."""
+    if number not in pages:
+        return False
+    at = pages.index(number)
+    for first in range(max(0, at - needed + 1), at + 1):
+        if first + needed <= len(pages) and pages[first + needed - 1] - pages[first] < window:
+            return True
+    return False
 
 
 @traceable

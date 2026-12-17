@@ -32,11 +32,14 @@ def save_pages(session: Session, tenant: str, rows: Iterable[dict], *, update: b
 
 
 def select_undated_pages(session: Session, tenant: str, document_id: str) -> list[dict]:
-    """Pages that have text but no revision date."""
+    """Pages that have nodes but no revision date (a skipped cover or contents page has no nodes)."""
+    has_nodes = select(SourceNode.node_id).where(
+        SourceNode.tenant_id == tenant, SourceNode.document_id == document_id,
+        SourceNode.pdf_page == DocumentPage.pdf_page).exists()
     return fetch_all(session, (
         select(DocumentPage.__table__)
         .where(DocumentPage.tenant_id == tenant, DocumentPage.document_id == document_id,
-               DocumentPage.revision_date.is_(None), func.btrim(DocumentPage.raw_text) != "")
+               DocumentPage.revision_date.is_(None), func.btrim(DocumentPage.raw_text) != "", has_nodes)
         .order_by(DocumentPage.pdf_page)
     ))
 

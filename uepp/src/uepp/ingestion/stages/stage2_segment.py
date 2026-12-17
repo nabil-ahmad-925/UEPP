@@ -19,6 +19,7 @@ from uepp.services import index_service
 from uepp.services.analysis_service import analysis_level
 from uepp.services.pdf_service import extract_pages
 from uepp.services.segmentation_service import build_nodes
+from uepp.services.skip_service import describe, pages_to_skip
 from uepp.services.text_service import (
     cell_spans, explicit_references, modal_words, repair_text, style_spans, text_of,
 )
@@ -36,8 +37,10 @@ class SegmentResult:
 
 def process_segment(ctx: StageContext) -> SegmentResult:
     pages = read_pdf(ctx)
-    page_rows = build_page_rows(ctx, pages)
-    nodes, repairs = build_node_rows(ctx, pages)
+    skipped = skip_pages(ctx, pages)
+    page_rows = build_page_rows(ctx, pages, skipped)
+    with ctx.timed("build nodes"):
+        nodes, repairs = build_node_rows(ctx, [p for p in pages if p.pdf_page not in skipped])
     add_section_details(ctx, nodes)
     # Independent of each other (the authority input uses node text, never roles), so asked at the same time.
     with ContextThreadPoolExecutor(max_workers=2) as pool:
@@ -50,7 +53,8 @@ def process_segment(ctx: StageContext) -> SegmentResult:
 
     clause_rows = build_clause_rows(ctx, clauses)
     authority_row = build_authority_row(ctx, authority, cross_check)
-    embeddings = index_service.build_embeddings(ctx.services, nodes)
+    with ctx.timed("embeddings (OpenAI)"):
+        embeddings = index_service.build_embeddings(ctx.services, nodes)
 
     return SegmentResult(
         pages=page_rows,
@@ -64,15 +68,21 @@ def process_segment(ctx: StageContext) -> SegmentResult:
 
 def store_segment(session: Session, ctx: StageContext, result: SegmentResult) -> None:
     tenant = ctx.tenant
-    save_pages(session, tenant, result.pages)
-    save_nodes(session, tenant, result.nodes)
-    save_repairs(session, tenant, result.repairs)
-    save_clauses(session, tenant, result.clauses)
-    save_authority_models(session, tenant, [result.authority])
-    update_embeddings(session, tenant, ctx.services.embedder.name, result.embeddings)
+    with ctx.timed("save pages"):
+        save_pages(session, tenant, result.pages)
+    with ctx.timed("save nodes"):
+        save_nodes(session, tenant, result.nodes)
+    with ctx.timed("save repair log"):
+        save_repairs(session, tenant, result.repairs)
+    with ctx.timed("save clauses"):
+        save_clauses(session, tenant, result.clauses)
+        save_authority_models(session, tenant, [result.authority])
+    with ctx.timed("save embeddings"):
+        update_embeddings(session, tenant, ctx.services.embedder.name, result.embeddings)
     # Written last: if ParadeDB fails, this transaction rolls back and the run resumes here.
-    index_service.build_bm25_index(ctx.services, tenant, result.nodes)
-    update_bm25_synced(session, tenant, [n["node_id"] for n in result.nodes])
+    with ctx.timed("search copy (ParadeDB)"):
+        index_service.build_bm25_index(ctx.services, tenant, result.nodes)
+        update_bm25_synced(session, tenant, [n["node_id"] for n in result.nodes])
 
 
 def document_columns(ctx: StageContext) -> dict:
@@ -85,11 +95,22 @@ def document_columns(ctx: StageContext) -> dict:
 
 
 def read_pdf(ctx: StageContext) -> list[Page]:
-    data = ctx.services.storage.load(ctx.document["storage_path"])
-    return extract_pages(data, ctx.config.ingestion)
+    with ctx.timed("read PDF: download"):
+        data = ctx.services.storage.load(ctx.document["storage_path"])
+    with ctx.timed("read PDF: extract pages"):
+        return extract_pages(data, ctx.config.ingestion)
 
 
-def build_page_rows(ctx: StageContext, pages: list[Page]) -> list[dict]:
+def skip_pages(ctx: StageContext, pages: list[Page]) -> dict[int, str]:
+    """The cover, contents and blank pages make no nodes. Their text stays in the page rows."""
+    skipped = pages_to_skip(pages, ctx.config.ingestion["skip_pages"])
+    if skipped:
+        ctx.gap(Step.EXTRACT_PAGES_READING_ORDER, GapKind.PAGES_SKIPPED, ctx.document["document_id"],
+                f"{len(skipped)} page(s) make no nodes: {describe(skipped)}")
+    return skipped
+
+
+def build_page_rows(ctx: StageContext, pages: list[Page], skipped: dict[int, str]) -> list[dict]:
     rows = []
     for page in pages:
         has_text = bool(page.raw_text.strip())
@@ -99,7 +120,8 @@ def build_page_rows(ctx: StageContext, pages: list[Page]) -> list[dict]:
             raw_text=page.raw_text.replace("\x00", ""),
             extraction_method=ExtractionMethod.PYMUPDF_TEXT_LAYER if has_text else ExtractionMethod.NONE,
         ).model_dump())
-        record_page_gaps(ctx, page)
+        if page.pdf_page not in skipped:
+            record_page_gaps(ctx, page)
     return rows
 
 

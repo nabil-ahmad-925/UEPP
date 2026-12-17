@@ -25,7 +25,8 @@ class PairData:
 
 
 def process_pairs(ctx: StageContext) -> list[dict]:
-    data = load(ctx)
+    with ctx.timed("load data"):
+        data = load(ctx)
     pairs = find_pairs(ctx, data)
     return [build_pair_row(ctx, pair) for pair in pairs]
 
@@ -38,15 +39,17 @@ def store_pairs(session: Session, ctx: StageContext, rows: list[dict]) -> None:
 def load(ctx: StageContext) -> PairData:
     budget, doc_id = ctx.config.budgets["pairs"], ctx.document["document_id"]
     with ctx.services.db.session() as session:
-        return PairData(
+        data = dict(
             nodes=select_visible_nodes(session, ctx.scope),
             documents=select_visible_documents(session, ctx.scope),
             concept_links=select_concept_links(session, ctx.scope),
             classes=select_classes_by_node(session, ctx.scope),
             clauses=select_document_clauses(session, ctx.tenant, doc_id),
-            neighbours=select_neighbours(
-                session, ctx.scope, doc_id, budget["similarity_top_k"], budget["similarity_min"]),
         )
+        with ctx.timed("nearest neighbours (embeddings)"):
+            data["neighbours"] = select_neighbours(
+                session, ctx.scope, doc_id, budget["similarity_top_k"], budget["similarity_min"])
+        return PairData(**data)
 
 
 def find_pairs(ctx: StageContext, data: PairData) -> list[dict]:

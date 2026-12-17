@@ -51,7 +51,8 @@ class RelationshipResult:
 
 
 def process_relationships(ctx: StageContext) -> RelationshipResult:
-    data = load(ctx)
+    with ctx.timed("load data"):
+        data = load(ctx)
     full_ids = full_analysis_ids(ctx, data)
 
     # 1. Relationships: first the ones code can prove, then the ones the model proposes.

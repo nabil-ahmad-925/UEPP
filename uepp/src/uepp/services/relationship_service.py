@@ -14,6 +14,18 @@ _STRENGTH = {"SOURCE_DEFINED": 3, "EVIDENCE_SUPPORTED_INFERENCE": 2, "DISCOVERY_
 
 
 # ---------------------------------------------------------------- stage 4
+# A heading that names itself: "Topic 604 - Roles", "Figure 62.2 Types of Structures", "CHAPTER 610".
+_SELF_NAMED = re.compile(r"^\s*(Topic|Figure|Chapter)\s+(\d+(?:[.\-]\d+)*[A-Za-z]?(?:\([A-Za-z0-9]+\))*)(?![\w.])", re.IGNORECASE)
+
+
+def _self_named(node: dict) -> tuple[str, str] | None:
+    """(kind, label) when a heading or caption is itself the topic, figure or chapter it names."""
+    if node["kind"] not in ("heading", "table_caption") or re.search(r"\.{5}", node["clean_text"]):
+        return None  # contents lines (dotted leaders) point at the real heading
+    match = _SELF_NAMED.match(node["clean_text"])
+    return (match[1].lower(), normalize_label(match[2])) if match else None
+
+
 def _targets(nodes: list[dict]) -> dict[tuple[str, str, str], str]:
     """(document, kind, label) -> node a pointer resolves to."""
     found: dict[tuple[str, str, str], tuple[int, str]] = {}
@@ -25,6 +37,8 @@ def _targets(nodes: list[dict]) -> dict[tuple[str, str, str], str]:
             keys.append((("section", normalize_label(node["section_number"])), rank))
         if node["table_label"] and node["kind"] in ("table_caption", "table_row"):
             keys.append((("table", node["table_label"]), 0 if node["kind"] == "table_caption" else 1))
+        if named := _self_named(node):
+            keys.append((named, 0))
         for (kind, label), rank in keys:
             key = (node["document_id"], kind, label)
             if key not in found or rank < found[key][0]:
@@ -57,8 +71,14 @@ def resolve_references(nodes: list[dict], documents: list[dict], run_document: s
         if own != run_document and run_document not in named:
             continue
         for ref in node["explicit_references"]:
-            kind = "section" if ref["kind"] == "chapter" else ref["kind"]
-            hits = {targets[key] for d in (named or [own]) if (key := (d, kind, normalize_label(ref["label"]))) in targets}
+            # A chapter is a chapter heading when there is one, otherwise the section with that number.
+            label = normalize_label(ref["label"])
+            hits = set()
+            for d in named or [own]:
+                for kind in ("chapter", "section") if ref["kind"] == "chapter" else (ref["kind"],):
+                    if (d, kind, label) in targets:
+                        hits.add(targets[d, kind, label])
+                        break
             hits.discard(node["node_id"])
             if len(hits) == 1:
                 links.append({"from": node["node_id"], "to": hits.pop(), "text": ref["text"]})

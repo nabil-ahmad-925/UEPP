@@ -29,12 +29,24 @@ def normalize_term(term: str) -> str:
 
 
 _REFERENCE = re.compile(
-    rf"(?:sections?|chapters?|tables?|figures?|index(?:es)?|topics?|articles?|pages?)\s+{LABEL}", re.IGNORECASE)
+    rf"(?:sections?|chapters?|tables?|figures?|index(?:es)?|topics?|articles?|pages?)\s+{LABEL}"
+    r"(?:\s*[\u201c\"(:\u2013\u2014-].*)?",   # a pointer may be followed by the title it names: Section 2-1.3 "Scales"
+    re.IGNORECASE)
 
 
 def is_reference(term: str) -> bool:
     """A pointer to another place in a manual, such as "Section 2-1.2", names no concept."""
     return bool(_REFERENCE.fullmatch(term.strip()))
+
+
+def is_fragment(term: str) -> bool:
+    """A bare number or a single letter ("24", "1'", "A") is a scrap of a measurement, not a concept.
+
+    A code that mixes letters and digits ("A10D", "I-5") is kept.
+    """
+    if len(re.findall(r"[^\W\d_]", term)) >= 2:
+        return False
+    return not re.search(r"[^\W\d_]\W*\d|\d\W*[^\W\d_]", term)
 
 
 def _codes(key: str) -> tuple[str, ...]:

@@ -41,7 +41,8 @@ class ConceptResult:
 
 
 def process_concepts(ctx: StageContext) -> ConceptResult:
-    data = load(ctx)
+    with ctx.timed("load data"):
+        data = load(ctx)
 
     groups = find_term_groups(ctx, data)
     name_new_groups(ctx, data, groups)
@@ -96,12 +97,17 @@ def find_term_groups(ctx: StageContext, data: ConceptData) -> list[dict]:
         if dropped:
             ctx.gap(extract_terms_from_node.STEP.name, "invalid_ai_output", node_id, "; ".join(dropped))
         mentions += [{"text": term.text.strip(' "\u201c\u201d'), "quote": term.quote, "node_id": node_id}
-                     for term in terms if not concepts.is_reference(term.text.strip(' "\u201c\u201d'))]
+                     for term in terms if not skip_term(term.text.strip(' "\u201c\u201d'))]
 
     groups = concepts.group_terms(mentions, ctx.config.budgets["concepts"]["fuzzy_group_ratio"])
     for group in groups:
         group["existing"] = concepts.match_registry(group, data.registry)
     return groups
+
+
+def skip_term(text: str) -> bool:
+    """Pointers ("Section 2-1") and scraps ("24", "A") name no concept."""
+    return concepts.is_reference(text) or concepts.is_fragment(text)
 
 
 def name_new_groups(ctx: StageContext, data: ConceptData, groups: list[dict]) -> None:

@@ -5,12 +5,22 @@ layout:
   header_zone: 0.08              # fraction of page height
   footer_zone: 0.08
   repeat_zone: 0.15              # running headers/footers repeated at the same height are margin text
-  repeat_min_pages: 3
+  repeat_min_pages: 3            # a header repeats on at least this many pages ...
+  repeat_window: 6               # ... that fit inside this many pages in a row (headers change by chapter)
   repeat_tolerance: 3            # points
   edition_pages: 5
   paragraph_gap_ratio: 0.8       # new paragraph when the line gap exceeds this x font size
   heading_max_chars: 120
   footnote_max_gap: 60           # points below a table
+skip_pages:                       # pages that make no nodes (their text stays in the page rows)
+  front_pages: 15                # the contents pages are looked for in these first pages
+  contents_titles: [table of contents, contents]
+  leader_share: 0.3              # a page is contents when this share of its lines are dotted leaders ...
+  leader_min_lines: 6            # ... and it has at least this many lines
+  blank_phrases: [intentionally left blank]
+  blank_max_chars: 120
+tracing:
+  ai_calls_per_step: 25         # AI questions per step sent to LangSmith; the rest run untraced (trace run limit)
 underline:
   max_above_baseline: 0.5
   max_below_bbox: 2.5
