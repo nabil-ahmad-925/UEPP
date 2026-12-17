@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class DocumentResponse(BaseModel):
@@ -41,6 +41,36 @@ class DocumentListItem(BaseModel):
     nodes: int
     created_at: datetime
     run: RunResponse
+
+
+class DocumentUpdate(BaseModel):
+    """short_name is the name other manuals use for this one in their text ("PPM"). Empty clears it."""
+
+    short_name: str | None = Field(None, max_length=50)
+
+
+class ClauseDecision(BaseModel):
+    """decision: one of the document's classes (GET .../clause-classes) or "not_a_rule"."""
+
+    decision: str = Field(max_length=100)
+    note: str = Field("", max_length=1000)
+
+
+class ClauseDecided(BaseModel):
+    clause_id: str
+    decision: str | None
+    note: str | None = None
+    reviewer: str | None = None
+
+
+class ClauseClasses(BaseModel):
+    classes: list[str]
+
+
+class DocumentUpdated(BaseModel):
+    document_id: str
+    title: str
+    short_name: str | None
 
 
 class DeleteResponse(BaseModel):

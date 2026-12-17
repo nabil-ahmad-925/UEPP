@@ -113,3 +113,11 @@ button.quiet { background: #fff; color: #1f2933; border-color: #d1d5db; }
 .files .actions button, .confirm button { margin: 0 0 0 6px; padding: 6px 12px; }
 .confirm { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: wrap; font-size: 13px; }
 .status-ok { color: #15803d; } .status-bad { color: #b91c1c; } .status-busy { color: #3730a3; }
+
+.tag.decided { background: #dbeafe; color: #1e40af; }
+.decide { display: grid; gap: 10px; max-width: 760px; }
+.decide .choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.decide .choices button { padding: 6px 12px; }
+.decide textarea { width: 100%; font: inherit; padding: 8px; border: 1px solid #d1d5db; border-radius: 6px; resize: vertical; }
+.decide .actions { display: flex; align-items: center; gap: 10px; }
+.decide .actions button { margin: 0; }

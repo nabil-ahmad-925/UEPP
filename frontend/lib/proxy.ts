@@ -22,7 +22,7 @@ export async function forward(req: Request, path: string): Promise<Response> {
   const headers: Record<string, string> = { Authorization: `Bearer ${await token()}` };
   const contentType = req.headers.get("content-type");
   if (contentType) headers["Content-Type"] = contentType;
-  const hasBody = req.method === "POST" && req.body !== null;
+  const hasBody = ["POST", "PUT", "PATCH"].includes(req.method) && req.body !== null;
   try {
     const res = await fetch(API + path, {
       method: req.method,

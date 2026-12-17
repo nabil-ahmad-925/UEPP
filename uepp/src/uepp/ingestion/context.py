@@ -39,6 +39,7 @@ class StageContext:
     run: IngestionRun
     stage: str
     gaps: list[Gap] = field(default_factory=list)
+    resolved_references: list[str] = field(default_factory=list)   # gap subjects that now have a link
     times: dict[str, list] = field(default_factory=dict)   # label -> [calls, seconds]: the stage timer
     _time_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 

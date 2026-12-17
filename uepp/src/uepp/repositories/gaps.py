@@ -1,6 +1,6 @@
 from typing import Iterable
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from uepp.repositories.base import fetch_all, upsert_rows
@@ -26,3 +26,11 @@ def select_gap_counts(session: Session, tenant: str, run_id: str) -> dict[str, i
         .group_by(ProcessingGap.kind)
     ))
     return {r["kind"]: r["n"] for r in rows}
+
+
+def delete_gaps(session: Session, tenant: str, kind: str, subject_ids: list[str]) -> None:
+    """Remove gaps of one kind for these subjects, in this tenant only. Used when a later run resolves them."""
+    for i in range(0, len(subject_ids), 1000):
+        session.execute(delete(ProcessingGap).where(
+            ProcessingGap.tenant_id == tenant, ProcessingGap.kind == kind,
+            ProcessingGap.subject_id.in_(subject_ids[i : i + 1000])))

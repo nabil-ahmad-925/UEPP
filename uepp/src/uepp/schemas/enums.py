@@ -35,6 +35,7 @@ class GapKind(StrEnum):
 
     MISSING_EDITION_OR_DATE = "missing_edition_or_date"
     PAGE_WITHOUT_DATE = "page_without_date"
+    PAGE_DATE_INHERITED = "page_date_inherited"   # a date taken from the pages around it; check it if it matters
     PAGE_WITHOUT_TEXT = "page_without_text"
     PAGES_SKIPPED = "pages_skipped"
     AUTHORITY_MODEL_UNRESOLVED = "authority_model_unresolved"

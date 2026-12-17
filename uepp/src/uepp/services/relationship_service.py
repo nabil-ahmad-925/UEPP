@@ -18,10 +18,14 @@ _STRENGTH = {"SOURCE_DEFINED": 3, "EVIDENCE_SUPPORTED_INFERENCE": 2, "DISCOVERY_
 _SELF_NAMED = re.compile(r"^\s*(Topic|Figure|Chapter)\s+(\d+(?:[.\-]\d+)*[A-Za-z]?(?:\([A-Za-z0-9]+\))*)(?![\w.])", re.IGNORECASE)
 
 
+def _is_contents_line(text: str) -> bool:
+    return bool(re.search(r"\.{5}", text))  # dotted leaders: "Figure 62.2 Types of Structures ..... 60-3"
+
+
 def _self_named(node: dict) -> tuple[str, str] | None:
     """(kind, label) when a heading or caption is itself the topic, figure or chapter it names."""
-    if node["kind"] not in ("heading", "table_caption") or re.search(r"\.{5}", node["clean_text"]):
-        return None  # contents lines (dotted leaders) point at the real heading
+    if node["kind"] not in ("heading", "table_caption") or _is_contents_line(node["clean_text"]):
+        return None  # contents lines point at the real heading
     match = _SELF_NAMED.match(node["clean_text"])
     return (match[1].lower(), normalize_label(match[2])) if match else None
 
@@ -46,6 +50,19 @@ def _targets(nodes: list[dict]) -> dict[tuple[str, str, str], str]:
     return {k: v for k, (_, v) in found.items()}
 
 
+_MANUAL_NAME = re.compile(r"\b((?:[A-Z][A-Za-z&.\-]*\s+){1,4}(?:Manual|Specifications|Plans|Code|Act))\b")
+
+
+def _why_unresolved(node: dict, named: list[str], documents: list[dict]) -> str:
+    """Say where the target should have been, so that "not ingested yet" can be told from "not found"."""
+    if named:
+        names = [d.get("short_name") or d["title"] for d in documents if d["document_id"] in named]
+        return "no matching node in " + ", ".join(names)
+    if manual := _MANUAL_NAME.search(node["clean_text"]):
+        return f"no matching node; the text names '{manual[1]}', which is not an ingested document"
+    return "no matching node"
+
+
 def _named_documents(text: str, documents: list[dict], own: str) -> list[str]:
     named = []
     for doc in documents:
@@ -67,6 +84,8 @@ def resolve_references(nodes: list[dict], documents: list[dict], run_document: s
         own = node["document_id"]
         if node["kind"] == "table_caption":
             continue  # a caption names itself
+        if _is_contents_line(node["clean_text"]):
+            continue  # a contents entry lists a page, it does not cite anything
         named = _named_documents(node["clean_text"], documents, own)
         if own != run_document and run_document not in named:
             continue
@@ -81,9 +100,9 @@ def resolve_references(nodes: list[dict], documents: list[dict], run_document: s
                         break
             hits.discard(node["node_id"])
             if len(hits) == 1:
-                links.append({"from": node["node_id"], "to": hits.pop(), "text": ref["text"]})
+                links.append({"from": node["node_id"], "to": hits.pop(), "text": ref["text"], "label": ref["label"]})
             elif own == run_document and normalize_label(ref["label"]) != normalize_label(node["section_number"] or ""):
-                why = "ambiguous" if hits else "no matching node"
+                why = "ambiguous" if hits else _why_unresolved(node, named, documents)
                 unresolved.append({"node_id": node["node_id"], "text": ref["text"], "label": ref["label"], "reason": why})
     return links, unresolved
 

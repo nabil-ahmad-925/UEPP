@@ -9,10 +9,16 @@ from uepp.ingestion.context import Services
 from uepp.repositories.browse import (
     select_clause_page, select_concept_mentions, select_concept_page, select_gap_page, select_relationship_page,
 )
-from uepp.repositories.documents import select_document, select_document_counts, select_visible_documents
+from uepp.repositories.documents import (
+    select_document, select_document_counts, select_visible_documents, update_document_short_name,
+)
 from uepp.repositories.nodes import select_node_page
 from uepp.repositories.runs import select_latest_runs
-from uepp.schemas.api import DeleteResponse, DocumentListItem, ErrorResponse, ItemPage, NodePage
+from uepp.schemas.api import (
+    ClauseClasses, ClauseDecided, ClauseDecision, DeleteResponse, DocumentListItem, DocumentUpdate, DocumentUpdated,
+    ErrorResponse, ItemPage, NodePage,
+)
+from uepp.services import clause_review_service
 from uepp.services.deletion_service import delete_document
 from uepp.services.ingestion_service import run_status
 
@@ -37,6 +43,20 @@ def list_documents(scope: Scope = Depends(get_tenant), services: Services = Depe
                       "nodes": counts.get(run["document_id"], {}).get("nodes", 0),
                       "created_at": document["created_at"], "run": run})
     return items
+
+
+@router.patch("/documents/{document_id}", response_model=DocumentUpdated)
+def update_document(
+    document_id: UUID, body: DocumentUpdate,
+    scope: Scope = Depends(get_tenant), services: Services = Depends(get_services),
+):
+    """Set the name other manuals use for this one. The next ingested document links to it by that name."""
+    short_name = (body.short_name or "").strip() or None
+    with services.db.session() as session:
+        if not update_document_short_name(session, scope.tenant_id, str(document_id), short_name):
+            raise NotFound("Document not found")
+        document = select_document(session, scope, str(document_id))
+    return {"document_id": document["document_id"], "title": document["title"], "short_name": document["short_name"]}
 
 
 @router.get("/documents/{document_id}/nodes", response_model=NodePage)
@@ -93,11 +113,39 @@ def list_concept_mentions(
 def list_clauses(
     document_id: UUID, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
     view: str | None = Query(None, max_length=40, description="A requirement class, unresolved or not_a_rule"),
+    why: str | None = Query(None, max_length=40, description="Why a clause is unresolved, e.g. no_rule"),
     q: str | None = Query(None, max_length=200), scope: Scope = Depends(get_tenant),
     services: Services = Depends(get_services),
 ):
     """The requirement clauses of a document in reading order."""
-    return _page(document_id, scope, services, select_clause_page, offset, limit, view=view or None, text=q or None)
+    return _page(document_id, scope, services, select_clause_page, offset, limit,
+                 view=view or None, why=why or None, text=q or None)
+
+
+@router.get("/documents/{document_id}/clause-classes", response_model=ClauseClasses)
+def list_clause_classes(
+    document_id: UUID, scope: Scope = Depends(get_tenant), services: Services = Depends(get_services),
+):
+    """The classes a reviewer can give a clause: the document's own, and "not_a_rule"."""
+    return {"classes": clause_review_service.class_options(services, scope, str(document_id))}
+
+
+@router.put("/documents/{document_id}/clauses/{clause_id}/decision", response_model=ClauseDecided)
+def decide_clause(
+    document_id: UUID, clause_id: UUID, body: ClauseDecision,
+    user: Principal = Depends(get_current_user), services: Services = Depends(get_services),
+):
+    """Record who decided the class of a clause the pipeline could not classify. The gap closes."""
+    return clause_review_service.decide(services, user, str(document_id), str(clause_id), body.decision, body.note)
+
+
+@router.delete("/documents/{document_id}/clauses/{clause_id}/decision", response_model=ClauseDecided)
+def clear_clause_decision(
+    document_id: UUID, clause_id: UUID,
+    user: Principal = Depends(get_current_user), services: Services = Depends(get_services),
+):
+    """Undo a decision. The clause becomes a gap again."""
+    return clause_review_service.clear(services, user, str(document_id), str(clause_id))
 
 
 @router.get("/documents/{document_id}/relationships", response_model=ItemPage)

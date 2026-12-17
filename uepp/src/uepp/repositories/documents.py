@@ -1,6 +1,6 @@
 from typing import Iterable
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from uepp.core.tenant import Scope
@@ -45,3 +45,10 @@ def select_document_counts(session: Session, scope: Scope) -> dict[str, dict[str
         for row in rows:
             counts.setdefault(str(row["document_id"]), {})[key] = row["n"]
     return counts
+
+
+def update_document_short_name(session: Session, tenant: str, document_id: str, short_name: str | None) -> bool:
+    """Own tenant's documents only. False when there is no such document."""
+    result = session.execute(update(Document).where(
+        Document.tenant_id == tenant, Document.document_id == document_id).values(short_name=short_name))
+    return result.rowcount > 0

@@ -17,7 +17,7 @@ type Props = {
   rowKey: (item: any) => string;
   filters?: Filter[];
   searchLabel?: string;
-  detail?: (item: any, documentId: string) => ReactNode;   // opens when a row is clicked
+  detail?: (item: any, documentId: string, reload: () => void) => ReactNode;   // opens when a row is clicked
 };
 
 export const humanize = (text: string) => text.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
@@ -36,6 +36,7 @@ export default function Browser({ title, path, columns, rowKey, filters = [], se
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);          // bumped by a detail panel that changed the data
 
   // Pick a document, and pick another when the chosen one is deleted.
   useEffect(() => {
@@ -57,7 +58,7 @@ export default function Browser({ title, path, columns, rowKey, filters = [], se
       .catch(e => { if (!stale) setError(e.message); })
       .finally(() => { if (!stale) setLoading(false); });
     return () => { stale = true; };
-  }, [documentId, path, chosen, query, offset, size]);
+  }, [documentId, path, chosen, query, offset, size, version]);
 
   const current = docs.find(d => d.document_id === documentId);
   const unfinished = current && current.run.status !== "complete";
@@ -110,7 +111,7 @@ export default function Browser({ title, path, columns, rowKey, filters = [], se
                         {columns.map(c => <td key={c.header} className={c.className}>{c.cell(item)}</td>)}
                       </tr>
                       {detail && open === key && (
-                        <tr className="detail"><td colSpan={columns.length}>{detail(item, documentId)}</td></tr>
+                        <tr className="detail"><td colSpan={columns.length}>{detail(item, documentId, () => setVersion(v => v + 1))}</td></tr>
                       )}
                     </Fragment>
                   );

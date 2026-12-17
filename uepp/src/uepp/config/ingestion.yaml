@@ -12,6 +12,8 @@ layout:
   paragraph_gap_ratio: 0.8       # new paragraph when the line gap exceeds this x font size
   heading_max_chars: 120
   footnote_max_gap: 60           # points below a table
+date_inherit_window: 5            # a page with no printed date takes its neighbours' date when the dated pages
+                                 # up to this many pages before and after it agree
 skip_pages:                       # pages that make no nodes (their text stays in the page rows)
   front_pages: 15                # the contents pages are looked for in these first pages
   contents_titles: [table of contents, contents]
@@ -59,6 +61,7 @@ modal_words:
   - cannot
   - can
 classification:
+  descriptive_words: [will]      # an unformatted clause with only these modal words describes, it does not require
   emphasis_fraction: 0.5
   subject_match_min: 0.6         # share of a row subject that must appear near the clause
   distinct_match_min: 0.5        # share of the distinguishing words that settles between rows

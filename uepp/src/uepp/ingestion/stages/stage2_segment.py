@@ -16,6 +16,7 @@ from uepp.schemas.ingestion import NodeDraft, Page
 from uepp.schemas.rows import AuthorityModelRow, ClauseRow, PageRow, RepairRow, SourceNodeRow
 from uepp.services import classification_service as classification
 from uepp.services import index_service
+from uepp.services.date_service import inherit_missing_dates
 from uepp.services.analysis_service import analysis_level
 from uepp.services.pdf_service import extract_pages
 from uepp.services.segmentation_service import build_nodes
@@ -38,6 +39,7 @@ class SegmentResult:
 def process_segment(ctx: StageContext) -> SegmentResult:
     pages = read_pdf(ctx)
     skipped = skip_pages(ctx, pages)
+    inherit_dates(ctx, pages, skipped)
     page_rows = build_page_rows(ctx, pages, skipped)
     with ctx.timed("build nodes"):
         nodes, repairs = build_node_rows(ctx, [p for p in pages if p.pdf_page not in skipped])
@@ -108,6 +110,14 @@ def skip_pages(ctx: StageContext, pages: list[Page]) -> dict[int, str]:
         ctx.gap(Step.EXTRACT_PAGES_READING_ORDER, GapKind.PAGES_SKIPPED, ctx.document["document_id"],
                 f"{len(skipped)} page(s) make no nodes: {describe(skipped)}")
     return skipped
+
+
+def inherit_dates(ctx: StageContext, pages: list[Page], skipped: dict[int, str]) -> None:
+    """Pages that print no date take the date their neighbours agree on. Each one is recorded."""
+    window = ctx.config.ingestion["date_inherit_window"]
+    for number, date, before, after in inherit_missing_dates(pages, skipped, window):
+        ctx.gap(Step.EXTRACT_PAGE_DATES, GapKind.PAGE_DATE_INHERITED, f"page:{number}",
+                f"PDF page {number} prints no date; took {date} from pages {before} and {after}, which agree")
 
 
 def build_page_rows(ctx: StageContext, pages: list[Page], skipped: dict[int, str]) -> list[dict]:

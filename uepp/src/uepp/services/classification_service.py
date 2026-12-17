@@ -8,6 +8,13 @@ from uepp.services.text_service import split_clauses
 _SENTENCE_END = re.compile(r"[.!?;]\W*$")
 NOT_A_RULE = "not a rule"
 _CLASSIFIABLE = {"paragraph", "list_item", "table_row", "footnote"}
+_WORD = re.compile(r"[A-Za-z]{2,}")
+
+
+def _is_not_a_sentence(clause: str) -> bool:
+    """Numbers only ("160 180 200"), or a list of capitalised words (a glossary run): never a rule."""
+    words = _WORD.findall(clause)
+    return len(words) < 2 or (len(words) >= 4 and not any(c.islower() for c in clause))
 
 
 def role_payload(node: dict) -> dict:
@@ -262,6 +269,12 @@ class _Classifier:
         return _unresolved("no rule in the authority model assigns a class to this clause")
 
 
+def _only_descriptive(clause: str, modal: re.Pattern, descriptive: list[str]) -> bool:
+    """Every modal word in the clause is one that describes ("will typically") and none states a requirement."""
+    found = {" ".join(m.group().lower().split()) for m in modal.finditer(clause)}
+    return bool(found) and found <= set(descriptive)
+
+
 @traceable
 def classify_requirement(nodes: list[dict], model: dict, config: dict, modal_words: list[str]) -> list[dict]:
     """One result per candidate clause. nodes must be in document order.
@@ -286,11 +299,16 @@ def classify_requirement(nodes: list[dict], model: dict, config: dict, modal_wor
             bold = _fraction(node["formatting"], "bold", start, end, text) >= config["emphasis_fraction"]
             underline = _fraction(node["formatting"], "underline", start, end, text) >= config["emphasis_fraction"]
             clause = text[start:end]
+            if _is_not_a_sentence(clause):
+                continue
             modal_found = modal.search(clause)
             listed = bool(bold or underline or modal_found
                           or _word_matches(clause, classifier.all_words))
             if listed or classifier.rows_for(node["section_number"]):
                 result = classifier.classify(node, clause, bold, underline, preceding)
+                if (result["class_status"] == "UNRESOLVED" and not (bold or underline)
+                        and _only_descriptive(clause, modal, config.get("descriptive_words", []))):
+                    result = _unresolved(f"{NOT_A_RULE}: descriptive wording, not a requirement")
                 if listed or result["class_status"] != "UNRESOLVED":
                     results.append({
                         "node_id": node["node_id"], "ordinal": ordinal, "clause_text": clause,

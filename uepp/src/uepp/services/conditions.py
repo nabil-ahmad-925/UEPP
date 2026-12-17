@@ -30,12 +30,29 @@ def mark_judgment(items: list[dict], pattern: str) -> list[dict]:
              or (i["op"] is None and re.search(pattern, i.get("quote") or "")))} for i in items]
 
 
-def numbers_are_quoted(value: str | None, quote: str) -> bool:
-    """Every number in a value must be written in the quote, so none is invented."""
-    def numbers(text: str) -> set[str]:
-        return set(re.findall(r"\d+(?:\.\d+)?", text.replace(",", "")))
+_UNITS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+    "seventeen eighteen nineteen".split())}
+_TENS = {w: 10 * i for i, w in enumerate("_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()) if w != "_"}
+_SPELLED = re.compile(
+    rf"(?i)\b(?:(?P<tens>{'|'.join(_TENS)})(?:[- ](?P<unit>one|two|three|four|five|six|seven|eight|nine))?"
+    rf"|(?P<word>{'|'.join(_UNITS)}))\b")
 
-    return numbers(value or "") <= numbers(quote)
+
+def numbers_in(text: str) -> set[str]:
+    """Numbers written as digits ("1,600") or as words ("three", "twenty-five")."""
+    found = set(re.findall(r"\d+(?:\.\d+)?", text.replace(",", "")))
+    for match in _SPELLED.finditer(text):
+        if match["tens"]:
+            found.add(str(_TENS[match["tens"].lower()] + (_UNITS[match["unit"].lower()] if match["unit"] else 0)))
+        else:
+            found.add(str(_UNITS[match["word"].lower()]))
+    return found
+
+
+def numbers_are_quoted(value: str | None, quote: str) -> bool:
+    """Every number in a value must be written in the quote (as digits or words), so none is invented."""
+    return numbers_in(value or "") <= numbers_in(quote)
 
 
 def effect_of(effect: dict | None) -> dict | None:

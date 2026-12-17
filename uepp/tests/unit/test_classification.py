@@ -122,3 +122,18 @@ def test_a_rejected_key_word_match_loses_its_class_and_nothing_else_changes():
     assert first["class_status"] == "UNRESOLVED" and first["requirement_class"] is None
     assert first["unresolved_reason"] == "not a rule: a topic"
     assert second == clauses[1]
+
+
+def test_a_descriptive_will_clause_is_not_a_rule_and_makes_no_gap():
+    found = classify(node("p1", "Such flows will typically transition directly to channel flow.", "203.2"))
+    assert found[0]["unresolved_reason"].startswith("not a rule")
+
+
+def test_a_must_clause_with_no_rule_stays_unresolved():
+    found = classify(node("p2", "Recycling of existing pavement must be considered in all cases.", "203.2"))
+    assert found[0]["class_status"] == "UNRESOLVED" and not found[0]["unresolved_reason"].startswith("not a rule")
+
+
+def test_numbers_and_capitalised_word_lists_are_not_clauses():
+    for text in ("160 180 200 220 240 260", "SEVERANCE DAMAGES SHADE REQUIREMENTS SHALL SHEET FLOW"):
+        assert classify(node("j", text, "203.2", bold=True)) == []
