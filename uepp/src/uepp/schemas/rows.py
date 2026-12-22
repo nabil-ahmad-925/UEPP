@@ -35,6 +35,8 @@ class SourceNodeRow(_DocumentRow):
     ordinal: int
     kind: NodeKind
     pdf_page: int
+    page_end: int | None = None    # the last page of a node that runs over several pages
+    heading_end: int = 0           # where the concept's own heading ends in clean_text; its rules start after it
     printed_page: str | None
     bbox: list[float]
     section_number: str | None
@@ -43,6 +45,7 @@ class SourceNodeRow(_DocumentRow):
     header_context: list[str]
     footnote_ids: list[str]
     cells: list[dict]
+    table_json: dict | None = None   # a table node: label, caption, pages, header, rows and footnotes
     raw_text: str
     clean_text: str
     formatting: list[dict]

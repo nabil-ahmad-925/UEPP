@@ -1,13 +1,11 @@
-"""Pages that carry no statements: the cover, the table of contents and blank pages.
+"""Pages that carry no statements: the cover, the table of contents, a back-of-book index and blank pages.
 
 Their text stays in the page rows. They only produce no nodes, so contents entries are never
 mistaken for headings, rules or concepts.
 """
-import re
-
 from uepp.schemas.ingestion import Page
 
-LEADER = re.compile(r"\.{5,}")
+LEADER = "....."   # five dots in a row: the leader of a contents line
 
 
 def _texts(page: Page) -> list[str]:
@@ -21,7 +19,7 @@ def is_contents(page: Page, config: dict) -> bool:
     if any(t in titles for t in start):
         return True
     # A page of dotted leaders ("Section 2-1 ........ 2-1") is a contents page even without a title.
-    return len(texts) >= config["leader_min_lines"] and sum(bool(LEADER.search(t)) for t in texts) / len(texts) >= config["leader_share"]
+    return len(texts) >= config["leader_min_lines"] and sum(LEADER in t for t in texts) / len(texts) >= config["leader_share"]
 
 
 def is_blank(page: Page, config: dict) -> bool:
@@ -29,8 +27,20 @@ def is_blank(page: Page, config: dict) -> bool:
     return any(p in text for p in config["blank_phrases"]) and len(text) <= config["blank_max_chars"]
 
 
+def is_index(page: Page, config: dict) -> bool:
+    """A back-of-book index page: its running header, or one of its first lines, is the word "Index" alone."""
+    titles = set(config["index_titles"])
+    start = [t.lower() for t in [*page.margin_lines, *[t for t in _texts(page) if t][:3]]]
+    return any(t in titles for t in start)
+
+
 def pages_to_skip(pages: list[Page], config: dict) -> dict[int, str]:
-    """pdf_page -> why it makes no nodes. Cover pages count only when a contents page follows them."""
+    """pdf_page -> why it makes no nodes. Cover pages count only when a contents page follows them.
+
+    The contents must start within the first `front_pages` pages, but may run on for as many pages as it needs:
+    every following page that is still contents (or blank) is skipped too. An index is only looked for in the
+    second half of the document, so a front page titled "Index" is never mistaken for one.
+    """
     skipped: dict[int, str] = {}
     front = [p for p in pages if p.pdf_page <= config["front_pages"]]
     contents = [p.pdf_page for p in front if is_contents(p, config)]
@@ -38,8 +48,17 @@ def pages_to_skip(pages: list[Page], config: dict) -> dict[int, str]:
         for page in front:
             if page.pdf_page < contents[0]:
                 skipped[page.pdf_page] = "cover"
-        for number in contents:
-            skipped[number] = "contents"
+        for page in pages:
+            if page.pdf_page < contents[0]:
+                continue
+            if is_contents(page, config):
+                skipped[page.pdf_page] = "contents"
+            elif not is_blank(page, config):
+                break   # the first page of real text ends the contents
+    half = len(pages) / 2
+    for page in pages:
+        if page.pdf_page > half and page.pdf_page not in skipped and is_index(page, config):
+            skipped[page.pdf_page] = "index"
     for page in pages:
         if page.pdf_page not in skipped and is_blank(page, config):
             skipped[page.pdf_page] = "blank"

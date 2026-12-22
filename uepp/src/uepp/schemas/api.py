@@ -85,6 +85,8 @@ class NodeItem(BaseModel):
     ordinal: int
     kind: str
     pdf_page: int
+    page_end: int | None = None
+    table_json: dict | None = None   # a table node: the whole table
     printed_page: str | None
     section_number: str | None
     role: str | None

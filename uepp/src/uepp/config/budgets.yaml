@@ -4,6 +4,8 @@ pairs:
   max_pairs_per_node: 12
   max_nodes_per_concept: 40      # concepts shared by more nodes than this give no pair signal
   max_nodes_per_section: 25      # per section, for the same-section and parent-child signals
+  sibling_sections: true         # a concept is paired with the next one under the same parent section
+  tables_in_section: true        # a table is paired with the concept that holds it
   similarity_top_k: 5
   similarity_min: 0.55
   min_score: 1.0

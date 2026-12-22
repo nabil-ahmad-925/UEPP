@@ -51,7 +51,7 @@ def delete_document_rows(session: Session, tenant: str, document_id: str) -> dic
         WHERE document_id <> :document_id AND matched_row_node_id IN ({_NODES})""")
     removed.pop("requirement_clauses")        # that was only a detach, not a delete
     for table in ("requirement_clauses", "concept_evidence", "concept_aliases", "node_concepts", "review_events",
-                  "processing_gaps", "repair_log", "authority_models", "document_pages", "source_nodes",
+                  "processing_gaps", "concept_plans", "repair_log", "authority_models", "document_pages", "source_nodes",
                   "ingestion_runs"):
         run(table, f"DELETE FROM {table} WHERE document_id = :document_id")
 

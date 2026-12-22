@@ -59,7 +59,8 @@ def test_only_chosen_sections_are_analysed_until_promoted(services):
 def test_structure_and_class_signals(services):
     ingest(services, "client-a")
     signals = [p["signals"] for p in rows(services, "SELECT signals FROM candidate_pairs")]
-    assert "same_section" in {s.get("structure") for s in signals}
+    # A section is one node now, and a heading-only parent joins its first sub-section, so neighbours are paired.
+    assert {"parent_child", "sibling_section"} & {s.get("structure") for s in signals}
     rule_pairs = rows(services, """SELECT n.clean_text FROM candidate_pairs p JOIN source_nodes n
         ON n.node_id IN (p.source_node_id, p.target_node_id)
         WHERE jsonb_exists(p.signals, 'requirement_class') AND n.clean_text LIKE '%text marks%'""")
@@ -83,9 +84,9 @@ def test_review_events_are_written_only_when_someone_acts(services):
 def test_search_text_carries_headings_and_table_headers(services):
     doc, _ = ingest(services, "client-a")
     nodes = read(services, PUBLIC_TENANT, doc["document_id"])[0]
-    row = next(n for n in nodes if n["kind"] == "table_row")
-    stored = services.bm25.rows[row["node_id"]]["text"]
-    assert f"Table {row['table_label']} | Index | Subject" in stored and stored.endswith(row["clean_text"])
+    table = next(n for n in nodes if n["kind"] == "table")
+    stored = services.bm25.rows[table["node_id"]]["text"]
+    assert f"Table {table['table_label']} | Index | Subject" in stored and stored.endswith(table["clean_text"])
     body = next(n for n in nodes if "Freeway ramps should" in n["clean_text"])
     assert "Design Speed > Freeways" in services.bm25.rows[body["node_id"]]["text"]
     assert "Design Speed" not in body["clean_text"]

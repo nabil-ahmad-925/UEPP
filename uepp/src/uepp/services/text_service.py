@@ -32,10 +32,12 @@ def repair_text(chars: list[Char], enabled: list[str]) -> tuple[list[Char], list
         offset = 0
         for match in list(re.finditer(pattern, text_of(chars))):
             start, end = match.start() + offset, match.end() + offset
+            if any(ch.hard for ch in chars[start:end]):
+                continue   # the line break between two rows of a table stays: each row keeps its own line
             before = match.group()
             after = _LIGATURES[before] if name == "ligature" else replacement
             style = chars[start]
-            chars[start:end] = [Char(c, style.bold, style.underline, style.cell) for c in after]
+            chars[start:end] = [Char(c, style.bold, style.underline, style.cell, style.part) for c in after]
             offset += len(after) - len(before)
             log.append({"seq": len(log), "repair_type": name, "start_pos": start, "end_pos": end,
                         "before_text": before, "after_text": after})
@@ -71,6 +73,54 @@ def cell_spans(chars: list[Char], headers: dict[int, str]) -> list[dict]:
             span = spans.setdefault(ch.cell, {"column": ch.cell, "header": headers.get(ch.cell, ""), "start": i})
             span["end"] = i + 1
     return [spans[k] for k in sorted(spans)]
+
+
+def table_json(chars: list[Char], table: dict) -> dict:
+    """The whole table as JSON, read from its cleaned characters. start and end of every row and footnote are positions
+    in the node's clean_text, so a quote or a clause can be found in its row."""
+    text = text_of(chars)
+    spans: dict[int, list[int]] = {}
+    cells: dict[int, dict[int, list[int]]] = {}
+    for i, ch in enumerate(chars):
+        if ch.part < 0:
+            continue
+        span = spans.setdefault(ch.part, [i, i + 1])
+        span[1] = i + 1
+        if ch.cell >= 0:
+            cell = cells.setdefault(ch.part, {}).setdefault(ch.cell, [i, i + 1])
+            cell[1] = i + 1
+    columns = table["columns"]
+
+    def row_cells(part: int) -> list[str]:
+        found = cells.get(part, {})
+        return [text[found[c][0] : found[c][1]].strip() if c in found else "" for c in range(columns)]
+
+    header, rows, footnotes = list(table["header"]), [], []
+    for index, part in enumerate(table["parts"]):
+        if index not in spans:
+            continue
+        start, end = spans[index]
+        if part["type"] == "header":
+            header = row_cells(index)
+        elif part["type"] == "row":
+            rows.append({"cells": row_cells(index), "start": start, "end": end, "page": part["page"]})
+        else:
+            note = text[start:end].strip()
+            footnotes.append({"mark": note.split(" ", 1)[0] if note else "", "text": note,
+                              "start": start, "end": end, "page": part["page"]})
+    for note in footnotes:
+        # A note headed "Note"/"Notes" is about the whole table (no rows); a numbered one about the rows with its mark.
+        mark = note["mark"]
+        note["rows"] = [] if not mark or mark.lower().startswith("note") else [
+            i for i, row in enumerate(rows) if mark in text[row["start"] : row["end"]]]
+    return {"label": table["label"], "caption": table["caption"], "pages": table["pages"], "columns": columns,
+            "header": header, "rows": rows, "footnotes": footnotes}
+
+
+def table_parts(node: dict) -> list[tuple[int, int]]:
+    """Where each row and footnote of a table node sits in its clean_text."""
+    table = node.get("table_json") or {}
+    return [(p["start"], p["end"]) for p in [*table.get("rows", []), *table.get("footnotes", [])]]
 
 
 def modal_words(text: str, words: list[str]) -> list[dict]:

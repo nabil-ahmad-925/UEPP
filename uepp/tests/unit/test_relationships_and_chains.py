@@ -121,3 +121,40 @@ def test_a_list_item_is_shown_with_the_passage_that_introduces_its_list():
 def test_a_pointer_to_another_place_is_not_a_concept():
     assert all(map(is_reference, ("Section 2-1.2", "section 2.6", "Table 9.1A", "Chapter 1")))
     assert not any(map(is_reference, ("Standard Plan A10C", "cross section", "Section 4 lines", "Plan Preparation")))
+
+
+def test_neighbouring_concepts_and_a_tables_rows_are_paired():
+    from collections import defaultdict
+    from uepp.services.relationship_service import add_neighbour_signals
+
+    def node(i, number, kind="concept", label=None):
+        return {"node_id": f"n{i}", "document_id": "d", "ordinal": i, "kind": kind, "section_number": number,
+                "table_label": label}
+
+    nodes = [node(1, "203.1"), node(2, "203.1(1)"), node(3, "203.1(2)"), node(4, "203.1(2)"),
+             node(5, "203.1(2)", "table_row", "9.1"), node(6, "203.1(2)", "table_row", "9.1"),
+             node(7, "203.4"), node(8, None)]
+    signals = defaultdict(dict)
+
+    def pair(a, b):
+        return signals[tuple(sorted((a, b)))]
+
+    add_neighbour_signals(nodes, {"sibling_sections": True, "table_rows_per_section": 1}, pair)
+    found = {k: v["structure"] for k, v in signals.items()}
+    assert found == {("n1", "n7"): "sibling_section",          # 203.1 and 203.4, both under 203
+                     ("n2", "n3"): "sibling_section", ("n3", "n4"): "sibling_section",
+                     ("n4", "n5"): "table_in_section"}         # one row only: the limit is 1
+
+
+def test_the_neighbour_signals_can_be_switched_off():
+    from collections import defaultdict
+    from uepp.services.relationship_service import add_neighbour_signals
+
+    nodes = [{"node_id": "a", "document_id": "d", "ordinal": 1, "kind": "concept", "section_number": "1.1",
+              "table_label": None},
+             {"node_id": "b", "document_id": "d", "ordinal": 2, "kind": "concept", "section_number": "1.2",
+              "table_label": None}]
+    signals = defaultdict(dict)
+    add_neighbour_signals(nodes, {"sibling_sections": False, "table_rows_per_section": 0},
+                          lambda a, b: signals[tuple(sorted((a, b)))])
+    assert not signals

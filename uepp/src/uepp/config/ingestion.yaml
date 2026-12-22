@@ -14,9 +14,24 @@ layout:
   footnote_max_gap: 60           # points below a table
 date_inherit_window: 5            # a page with no printed date takes its neighbours' date when the dated pages
                                  # up to this many pages before and after it agree
+planner:                          # the model that marks where each concept starts and ends
+  before_lines: 8                 # lines of the page before, shown as context
+  after_lines: 40                 # lines of the page after, so a concept that ends there can be closed
+  merge_heading_only: true        # a concept that is only a heading joins the deeper concept right under it
+  captions: true                  # a table's caption text is added to the context of its rows
+  footnotes: true                 # a table's notes become footnote nodes, linked to the rows that carry their mark
+  text_tables:                    # rows in columns with no ruling lines are reported, not read as a table
+    min_columns: 3                # pieces side by side in a row
+    min_rows: 3                   # rows in a row
+    row_height: 2                 # points; pieces whose baselines are this close are one row
+    max_row_gap: 24               # points; rows further apart than this are not the same table
+  max_line_chars: 300             # longer lines are shortened in the question only, never in the stored text
+embedding:
+  max_chars: 24000                # a long concept is embedded from its first part (the model takes about 8,000 tokens)
 skip_pages:                       # pages that make no nodes (their text stays in the page rows)
   front_pages: 15                # the contents pages are looked for in these first pages
-  contents_titles: [table of contents, contents]
+  contents_titles: [table of contents, contents]   # the contents may run on past front_pages, as long as it lasts
+  index_titles: [index]          # a page in the second half whose header or first line is "Index" alone
   leader_share: 0.3              # a page is contents when this share of its lines are dotted leaders ...
   leader_min_lines: 6            # ... and it has at least this many lines
   blank_phrases: [intentionally left blank]

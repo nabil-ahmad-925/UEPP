@@ -5,6 +5,7 @@ run_ingestion -> run_stage -> run_<name>_stage -> process_<name>, then store_<na
 The result, the gaps and stage_done are saved in one transaction, so a failed run resumes at that stage.
 Stage 1 (register) happens at upload, in services/document_service.py.
 """
+import logging
 import time
 import uuid
 
@@ -19,8 +20,9 @@ from uepp.repositories.runs import (
 )
 from uepp.core.errors import Conflict, NotFound
 from uepp.core.ids import make_id
-from uepp.core.logging import get_logger
+from uepp.core.logging import TIMER, collect_stage_logs, get_logger
 from uepp.core.tenant import Scope, ownership
+from uepp.core.tracing import attach_log, attach_usage
 from uepp.ingestion.context import Services, StageContext
 from uepp.ingestion.stages.stage2_segment import process_segment, store_segment
 from uepp.ingestion.stages.stage3a_concepts import process_concepts, store_concepts
@@ -98,15 +100,33 @@ def run_stage(ctx: StageContext) -> None:
         start = time.perf_counter()
         db_start = ctx.services.db.seconds, ctx.services.db.sessions
         # Each stage is its own LangSmith trace: one trace for a whole document passes LangSmith's 100,000-run limit.
-        with trace(f"ingestion:{ctx.stage}", "chain", parent="ignore",
-                   metadata={"run_id": ctx.run.run_id, "document_id": ctx.run.document_id},
-                   tags=[f"run:{ctx.run.run_id}"]):
-            dispatch_stage(ctx)
-        print_stage_time(ctx, start, db_start)
+        # The stage's log lines go on its trace too, the error ones included.
+        with trace(trace_name(ctx), "chain", parent="ignore",
+                   metadata={"run_id": ctx.run.run_id, "document_id": ctx.run.document_id,
+                             "document": document_name(ctx.document), "stage": ctx.stage},
+                   tags=[f"run:{ctx.run.run_id}", f"stage:{ctx.stage}"]) as stage_trace, \
+                collect_stage_logs() as lines:
+            try:
+                dispatch_stage(ctx)
+                print_stage_time(ctx, start, db_start)
+            except Exception:
+                log.exception("run %s failed at stage %s", ctx.run.run_id, ctx.stage)
+                raise
+            finally:
+                attach_usage(stage_trace, ctx.usage, ctx.config.models["provider"])
+                attach_log(stage_trace, lines)
     except Exception as exc:
-        log.exception("run %s failed at stage %s", ctx.run.run_id, ctx.stage)
         mark_failed(ctx, exc)
         raise
+
+
+def document_name(document: dict) -> str:
+    return document.get("short_name") or document.get("title") or str(document.get("document_id"))
+
+
+def trace_name(ctx: StageContext) -> str:
+    """The stage trace's name in LangSmith, e.g. "Highway Design Manual · 3a concepts"."""
+    return f"{document_name(ctx.document)} · {ctx.stage} {STAGE_NAMES.get(ctx.stage, '')}".strip()
 
 
 def dispatch_stage(ctx: StageContext) -> None:
@@ -177,9 +197,11 @@ def print_stage_time(ctx: StageContext, start: float, db_start: tuple[float, int
     """A stage's total time and where it went. print, not log, so that the lines start with the marks."""
     stage, total = ctx.stage, time.perf_counter() - start
     bar = ("=" if stage == Stage.QUEUE else "$") * 20
-    print(f"{bar} {STAGE_NAMES[stage]} stage total time: {total:.2f} s {bar}", flush=True)
-    for line in stage_breakdown(ctx, total, db_start):
+    timer = logging.getLogger(TIMER)            # the log file and the stage's trace get the same lines
+    for line in [f"{bar} {STAGE_NAMES[stage]} stage total time: {total:.2f} s {bar}",
+                 *stage_breakdown(ctx, total, db_start)]:
         print(line, flush=True)
+        timer.info(line)
     log.info("run %s stage %s: %.1f s", ctx.run.run_id, STAGE_NAMES[stage], total)
 
 
@@ -195,8 +217,14 @@ def stage_breakdown(ctx: StageContext, total: float, db_start: tuple[float, int]
     ai_seconds = sum(v[1] for v in ai.values())
     lines = [f"    database: {db_seconds:.1f} s in {sessions} sessions | AI questions: {ai_seconds:.1f} s"
              f" (may overlap) | rest: code, waiting, search copy"]
+    tokens: dict[str, list[int]] = {}
+    for (step, _model), entry in ctx.usage.items():
+        count = tokens.setdefault(step, [0, 0])
+        count[0] += entry["tokens"].get("input_tokens", 0)
+        count[1] += entry["tokens"].get("output_tokens", 0)
     for name, (calls, seconds) in sorted(ai.items(), key=lambda kv: -kv[1][1]):
-        lines.append(f"    ai   {name:34s} {calls:5d} calls  {seconds:7.1f} s")
+        used = f"  tokens in {tokens[name][0]:,} out {tokens[name][1]:,}" if name in tokens else ""
+        lines.append(f"    ai   {name:34s} {calls:5d} calls  {seconds:7.1f} s{used}")
     for name, (calls, seconds) in sorted(work.items(), key=lambda kv: -kv[1][1]):
         lines.append(f"    work {name:34s} {calls:5d} x      {seconds:7.1f} s")
     return lines

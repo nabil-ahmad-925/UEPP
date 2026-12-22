@@ -55,7 +55,7 @@ def register_document(
     document_id = make_id(tenant, sha)
     run_id = make_id(document_id, "run")
 
-    with services.db.session() as session:
+    with services.db.session() as session: 
         document = select_document_by_hash(session, tenant, sha)
     duplicate = bool(document)
     if not duplicate:

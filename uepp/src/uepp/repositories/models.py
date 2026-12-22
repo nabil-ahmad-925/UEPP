@@ -119,6 +119,8 @@ class SourceNode(TenantRow, Base):
     ordinal: Mapped[int]
     kind: Mapped[str]
     pdf_page: Mapped[int]
+    page_end: Mapped[int | None]
+    heading_end: Mapped[int]
     printed_page: Mapped[str | None]
     bbox: Mapped[list] = mapped_column(JSON)
     section_number: Mapped[str | None]
@@ -128,6 +130,7 @@ class SourceNode(TenantRow, Base):
     header_context: Mapped[list] = mapped_column(JSON)
     footnote_ids: Mapped[list] = mapped_column(JSON)
     cells: Mapped[list] = mapped_column(JSON)
+    table_json: Mapped[dict | None] = mapped_column(JSON)
     raw_text: Mapped[str]
     clean_text: Mapped[str]
     formatting: Mapped[list] = mapped_column(JSON)
@@ -344,3 +347,13 @@ class DependencyChain(TenantRow, Base):
     steps: Mapped[list] = mapped_column(JSON)
     source_editions: Mapped[list] = mapped_column(JSON)
     strength: Mapped[str]
+
+
+class ConceptPlan(TenantRow, Base):
+    __tablename__ = "concept_plans"
+
+    plan_id: Mapped[str] = mapped_column(UUID, primary_key=True)
+    document_id: Mapped[str] = mapped_column(UUID)
+    page_id: Mapped[str]
+    question_hash: Mapped[str]
+    answer: Mapped[dict] = mapped_column(JSON)

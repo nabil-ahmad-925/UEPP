@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 CONFIG_DIR = Path(__file__).parent
@@ -32,8 +33,14 @@ class Settings(BaseSettings):
 
     auto_ingest: bool = True                    # start ingestion as soon as a document is added
     embedding_model: str | None = None          # open item: "provider:model", or "hash-dev" for local work only
+    log_file: Path | None = Path("var/logs/uepp.log")   # empty: terminal only
     trace_mask: bool = True                     # hide trace inputs/outputs until UEPP confirms policy
     config_dir: Path = CONFIG_DIR
+
+    @field_validator("log_file", mode="before")
+    @classmethod
+    def _no_log_file_when_empty(cls, value):
+        return None if isinstance(value, str) and not value.strip() else value
 
 
 class AppConfig:

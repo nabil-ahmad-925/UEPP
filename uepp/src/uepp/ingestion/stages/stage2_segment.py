@@ -1,28 +1,34 @@
 """Stage 2: segment into nodes, classify requirements, build indexes (steps 5 to 18)."""
+import json
 from dataclasses import dataclass
 
 from langchain_core.runnables.config import ContextThreadPoolExecutor
 from sqlalchemy.orm import Session
 
 from uepp.repositories.clauses import save_authority_models, save_clauses
+from uepp.repositories.plans import save_plans, select_plans
 from uepp.repositories.nodes import save_nodes, save_pages, save_repairs, update_bm25_synced, update_embeddings
 from uepp.core.ids import make_id, sha256_bytes
+from uepp.core.tracing import traceable
 from uepp.core.tenant import ownership
-from uepp.ingestion.chains import check_rule_wording, classify_node_role, discover_authority_model
+from uepp.ingestion.chains.base import StepResult
+from uepp.ingestion.chains import check_rule_wording, classify_node_role, discover_authority_model, plan_concepts
 from uepp.ingestion.batching import chunked
 from uepp.ingestion.context import StageContext
 from uepp.schemas.enums import AuthorityStatus, ExtractionMethod, GapKind, NodeKind, Step
-from uepp.schemas.ingestion import NodeDraft, Page
+from uepp.schemas.ingestion import Entry, NodeDraft, Page, Plan, TableNote
+from uepp.schemas.llm.plan_concepts import PageConceptsOutput
 from uepp.schemas.rows import AuthorityModelRow, ClauseRow, PageRow, RepairRow, SourceNodeRow
 from uepp.services import classification_service as classification
 from uepp.services import index_service
 from uepp.services.date_service import inherit_missing_dates
 from uepp.services.analysis_service import analysis_level
 from uepp.services.pdf_service import extract_pages
-from uepp.services.segmentation_service import build_nodes
+from uepp.services.concept_plan_service import page_payloads, planning_entries, spans_from_answers, table_notes
+from uepp.services.segmentation_service import build_nodes, possible_text_tables
 from uepp.services.skip_service import describe, pages_to_skip
 from uepp.services.text_service import (
-    cell_spans, explicit_references, modal_words, repair_text, style_spans, text_of,
+    cell_spans, explicit_references, modal_words, repair_text, style_spans, table_json, text_of,
 )
 
 
@@ -41,8 +47,9 @@ def process_segment(ctx: StageContext) -> SegmentResult:
     skipped = skip_pages(ctx, pages)
     inherit_dates(ctx, pages, skipped)
     page_rows = build_page_rows(ctx, pages, skipped)
+    plan = plan_nodes(ctx, [p for p in pages if p.pdf_page not in skipped])
     with ctx.timed("build nodes"):
-        nodes, repairs = build_node_rows(ctx, [p for p in pages if p.pdf_page not in skipped])
+        nodes, repairs = build_node_rows(ctx, plan)
     add_section_details(ctx, nodes)
     # Independent of each other (the authority input uses node text, never roles), so asked at the same time.
     with ContextThreadPoolExecutor(max_workers=2) as pool:
@@ -148,9 +155,59 @@ def record_page_gaps(ctx: StageContext, page: Page) -> None:
 # --- Nodes ---
 
 
-def build_node_rows(ctx: StageContext, pages: list[Page]) -> tuple[list[dict], list[dict]]:
-    """Split the pages into nodes. Returns the nodes and the log of text repairs."""
-    drafts, structure_gaps = build_nodes(pages, ctx.config.ingestion)
+@traceable
+def plan_nodes(ctx: StageContext, pages: list[Page]) -> tuple[list[Entry], list[Plan], dict[int, str], dict[int, TableNote]]:
+    """Ask the model, page by page, where each concept starts and ends. It answers with line numbers only."""
+    ctx.gaps.extend(possible_text_tables(pages, ctx.config.ingestion["planner"]["text_tables"]))
+    entries = planning_entries(pages, ctx.config.ingestion["planner"])
+    payloads, offsets = page_payloads(entries, ctx.config.ingestion["planner"])
+    results = ask_plans(ctx, payloads)
+    failed = [r for r in results if r.output is None]
+    if failed:   # no fallback: a page cut by guesswork would give wrong nodes. The run can be resumed.
+        raise RuntimeError(f"the model gave no valid concept plan for {len(failed)} of {len(results)} page(s); "
+                           f"first: {failed[0].input['page_id']}: {failed[0].error}")
+    plans, tables = spans_from_answers(results, offsets)
+    if not plans:
+        raise RuntimeError("the model found no concept in the document")
+    planner = ctx.config.ingestion["planner"]
+    notes = table_notes(results, offsets, captions=planner["captions"], footnotes=planner["footnotes"])
+    return entries, plans, tables, notes
+
+
+def question_hash(ctx: StageContext, payload: dict) -> str:
+    """Changes with the question, the instructions or the model, so an answer is only reused for the same question."""
+    models = ctx.config.models
+    model = models["tiers"][models["steps"][plan_concepts.STEP.name]]["model"]
+    return sha256_bytes(json.dumps([plan_concepts.STEP.system, model, payload], sort_keys=True).encode())
+
+
+def ask_plans(ctx: StageContext, payloads: list[dict]) -> list[StepResult]:
+    """The plan for each page. A page planned in an earlier attempt is not asked again, and every answer
+    that comes back valid is kept at once, in its own transaction, so a failed stage loses none of them."""
+    document_id = ctx.document["document_id"]
+    with ctx.services.db.session() as session:
+        saved = select_plans(session, ctx.tenant, document_id)
+    hashes = {p["page_id"]: question_hash(ctx, p) for p in payloads}
+    reused = {p["page_id"]: StepResult(p, PageConceptsOutput.model_validate(saved[p["page_id"]]["answer"]))
+              for p in payloads
+              if p["page_id"] in saved and saved[p["page_id"]]["question_hash"] == hashes[p["page_id"]]}
+    asked = ctx.ask_ai(plan_concepts.STEP, [p for p in payloads if p["page_id"] not in reused], "page_id",
+                       record_gaps=False)
+    new = [r for r in asked if r.output is not None]
+    if new:
+        with ctx.services.db.session() as session:
+            save_plans(session, ctx.tenant, [
+                {**ownership(ctx.document), "plan_id": make_id(document_id, "plan", r.input["page_id"]),
+                 "document_id": document_id, "page_id": r.input["page_id"],
+                 "question_hash": hashes[r.input["page_id"]], "answer": r.output.model_dump()} for r in new])
+    ctx.add_time("plan concepts: pages reused", 0.0, len(reused))
+    answers = {**reused, **{r.input["page_id"]: r for r in asked}}
+    return [answers[p["page_id"]] for p in payloads]
+
+
+def build_node_rows(ctx: StageContext, plan: tuple) -> tuple[list[dict], list[dict]]:
+    """Cut the entries into nodes at the planned lines. Returns the nodes and the log of text repairs."""
+    drafts, structure_gaps = build_nodes(*plan, merge_headings=ctx.config.ingestion["planner"]["merge_heading_only"])
     ctx.gaps.extend(structure_gaps)
     if not drafts:
         raise RuntimeError("no text nodes were found in the document")
@@ -171,16 +228,27 @@ def build_node_row(ctx: StageContext, draft: NodeDraft, cleaned_chars: list, nod
     clean_text = text_of(cleaned_chars)
     return SourceNodeRow(
         node_id=node_ids[draft.ordinal], **document_columns(ctx), doc_hash=ctx.document["sha256"],
-        ordinal=draft.ordinal, kind=draft.kind, pdf_page=draft.pdf_page, printed_page=draft.printed_page,
+        ordinal=draft.ordinal, kind=draft.kind, pdf_page=draft.pdf_page, page_end=draft.pdf_page_end or draft.pdf_page,
+        printed_page=draft.printed_page,
         bbox=[round(v, 2) for v in draft.bbox], section_number=draft.section_number,
         section_path=draft.section_path, table_label=draft.table_label, header_context=draft.header_context,
         footnote_ids=[node_ids[ordinal] for ordinal in draft.footnote_ordinals],
         cells=cell_spans(cleaned_chars, draft.cell_headers),
+        table_json=table_json(cleaned_chars, draft.table) if draft.table else None,
+        heading_end=heading_end(ctx, draft, len(clean_text)),
         raw_text=text_of(draft.chars).replace("\x00", " "), clean_text=clean_text,
         formatting=style_spans(cleaned_chars), revision_date=draft.revision_date,
         modal_words=modal_words(clean_text, ctx.config.ingestion["modal_words"]),
         explicit_references=explicit_references(clean_text),
     ).model_dump()
+
+
+def heading_end(ctx: StageContext, draft: NodeDraft, length: int) -> int:
+    """Where the concept's own heading ends in its cleaned text: the heading cleaned on its own."""
+    if not draft.heading_chars:
+        return 0
+    cleaned, _ = repair_text(draft.chars[: draft.heading_chars], ctx.config.ingestion["repairs"])
+    return min(len(text_of(cleaned)), length)
 
 
 def build_repair_rows(ctx: StageContext, node_id: str, repair_log: list[dict]) -> list[dict]:

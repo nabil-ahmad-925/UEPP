@@ -25,8 +25,15 @@ export type Doc = {
   created_at: string; run: Run;
 };
 export type NodeItem = {
-  node_id: string; ordinal: number; kind: string; pdf_page: number; printed_page: string | null;
+  node_id: string; ordinal: number; kind: string; pdf_page: number; page_end: number | null; printed_page: string | null;
   section_number: string | null; role: string | null; analysis_level: string; clean_text: string;
+  table_json: TableJson | null;
+};
+/** A whole table saved as one node: its header, rows and footnotes. */
+export type TableJson = {
+  label: string | null; caption: string | null; pages: number[]; columns: number; header: string[];
+  rows: { cells: string[]; start: number; end: number; page: number }[];
+  footnotes: { mark: string; text: string; start: number; end: number; page: number; rows: number[] }[];
 };
 export type NodePage = { total: number; offset: number; limit: number; nodes: NodeItem[] };
 

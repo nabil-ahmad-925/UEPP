@@ -8,6 +8,8 @@ class Char:
     bold: bool = False
     underline: bool = False
     cell: int = -1
+    part: int = -1        # in a table node: which of its parts (header, a row, a footnote) the character is in
+    hard: bool = False    # a break between table parts that text repair must keep
 
 
 @dataclass
@@ -53,6 +55,9 @@ class NodeDraft:
     cell_headers: dict[int, str] = field(default_factory=dict)
     footnote_ordinals: list[int] = field(default_factory=list)
     ordinal: int = 0
+    pdf_page_end: int | None = None   # the page a node that runs over several pages ends on
+    heading_chars: int = 0            # how many of its characters are the concept's own heading
+    table: dict | None = None         # a whole table: label, caption, pages and its parts, in the order of its text
 
 
 @dataclass
@@ -62,3 +67,32 @@ class Gap:
     kind: str
     subject_id: str
     detail: str
+
+
+@dataclass
+class Entry:
+    """One line of body text, or one whole table, in reading order across the document."""
+
+    index: int
+    page: Page
+    item: "Line | Grid"
+    text: str          # what the planning model sees
+
+
+@dataclass
+class Plan:
+    """One concept: a span of entries, with the heading facts the model read."""
+
+    start: int
+    end: int | None    # None: the model said the concept goes on; it then ends before the next one
+    section: str
+    level: int
+    heading_lines: int
+
+
+@dataclass
+class TableNote:
+    """What the model said about one table besides its number: where its caption is and which lines are its notes."""
+
+    caption: int | None
+    footnotes: list[tuple[int, int]]

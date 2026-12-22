@@ -3,11 +3,11 @@ import re
 
 from uepp.core.tracing import traceable
 from uepp.services.quotes import normalize_label
-from uepp.services.text_service import split_clauses
+from uepp.services.text_service import split_clauses, table_parts
 
 _SENTENCE_END = re.compile(r"[.!?;]\W*$")
 NOT_A_RULE = "not a rule"
-_CLASSIFIABLE = {"paragraph", "list_item", "table_row", "footnote"}
+_CLASSIFIABLE = {"concept", "paragraph", "list_item", "table_row", "footnote", "table"}
 _WORD = re.compile(r"[A-Za-z]{2,}")
 
 
@@ -63,18 +63,40 @@ def _ancestors(index: str) -> list[str]:
     return chain
 
 
+_INDEX_CELL = re.compile(r"^\s*(?:Index\s+)?(\d{1,4}(?:[.\-]\d{1,4})+(?:\([A-Za-z0-9]+\))*)\s*(.*)$", re.S)
+
+
+def _table_rows(nodes: list[dict], label: str | None = None):
+    """(node, cells, row text) of each row of the table with this label: the rows of a table node, or row nodes."""
+    for node in nodes:
+        if label is not None and node["table_label"] != label:
+            continue
+        if node["kind"] == "table":
+            for row in (node.get("table_json") or {}).get("rows", []):
+                cells = [c for c in row["cells"] if c]
+                if cells:
+                    yield node, cells, node["clean_text"][row["start"] : row["end"]]
+        elif node["kind"] == "table_row":
+            cells = [node["clean_text"][c["start"] : c["end"]] for c in node["cells"]]
+            yield node, cells or [node["clean_text"]], node["clean_text"]
+
+
+def row_text(node: dict, index: str) -> str:
+    """The text of the row of a listing table that names this index; the whole node when none does."""
+    for _, cells, text in _table_rows([node]):
+        if (match := _INDEX_CELL.match(cells[0])) and normalize_label(match.group(1)) == index:
+            return text
+    return node["clean_text"]
+
+
 def _authority_rows(nodes: list[dict], methods: list[dict]) -> list[dict]:
-    index_pattern = re.compile(r"^\s*(?:Index\s+)?(\d{1,4}(?:[.\-]\d{1,4})+(?:\([A-Za-z0-9]+\))*)\s*(.*)$", re.S)
+    index_pattern = _INDEX_CELL
     rows = []
     for method in methods:
         if method["type"] != "table":
             continue
         label = normalize_label(method["table_label"])
-        for node in nodes:
-            if node["kind"] != "table_row" or node["table_label"] != label:
-                continue
-            cells = [node["clean_text"][c["start"] : c["end"]] for c in node["cells"]]
-            cells = cells or [node["clean_text"]]
+        for node, cells, _ in _table_rows(nodes, label):
             match = index_pattern.match(cells[0])
             if not match:
                 continue
@@ -253,6 +275,12 @@ class _Classifier:
                 return _unresolved("formatted clause: index is listed but no row subject matches")
         matches = _word_matches(clause, self.word_methods)
         classes = {m["requirement_class"] for _, m in matches}
+        if len(classes) > 1:
+            # A manual can give one word to two classes and tell them apart by formatting: "should" in underlined
+            # type is an Underlined Standard, a plain "should" is Permissive. The clause's own formatting settles it.
+            fitting = [(w, m) for w, m in matches if self.expected_formatting(m) in (emphasis or {"none"})]
+            if len({m["requirement_class"] for _, m in fitting}) == 1:
+                matches, classes = fitting, {fitting[0][1]["requirement_class"]}
         if len(classes) == 1:
             word, method = matches[0]
             return _classified(method, self.source_of(method), word=word)
@@ -292,7 +320,12 @@ def classify_requirement(nodes: list[dict], model: dict, config: dict, modal_wor
         if node["kind"] not in _CLASSIFIABLE or node["table_label"] in authority_tables or node["node_id"] in sources:
             continue
         text = node["clean_text"]
-        spans = [(0, len(text))] if node["kind"] == "table_row" else split_clauses(text)
+        # The heading of a concept is its title, not a statement: rules are looked for after it.
+        skip = node.get("heading_end") or 0
+        skip += len(text[skip:]) - len(text[skip:].lstrip())
+        # Each row of a table, and each of its footnotes, is one clause.
+        spans = ([(0, len(text))] if node["kind"] == "table_row" else table_parts(node) if node["kind"] == "table"
+                 else [(a + skip, b + skip) for a, b in split_clauses(text[skip:])])
         section = normalize_label(node["section_number"] or "").split("(")[0]
         preceding = history.setdefault(section, [])
         for ordinal, (start, end) in enumerate(spans):

@@ -5,7 +5,8 @@ from uepp.ingestion.context import Services
 
 @traceable
 def build_embeddings(services: Services, nodes: list[dict]) -> list[tuple[str, list[float]]]:
-    vectors = services.embedder.embed([n["clean_text"] for n in nodes])
+    limit = services.config.ingestion["embedding"]["max_chars"]   # a long concept is embedded from its first part
+    vectors = services.embedder.embed([n["clean_text"][:limit] for n in nodes])
     if len(vectors) != len(nodes):
         raise RuntimeError("embedding model returned the wrong number of vectors")
     return [(n["node_id"], v) for n, v in zip(nodes, vectors)]
@@ -18,7 +19,7 @@ def search_text(node: dict) -> str:
     """
     path = node["section_path"][:-1] if node["kind"] == "heading" else node["section_path"]
     lines = [" > ".join(h["title"] for h in path)]
-    if node["kind"] == "table_row":
+    if node["kind"] in ("table_row", "table"):
         label = f"Table {node['table_label']}" if node["table_label"] else ""
         lines.append(" | ".join(filter(None, [label, *node["header_context"]])))
     return "\n".join(filter(None, [*lines, node["clean_text"]]))

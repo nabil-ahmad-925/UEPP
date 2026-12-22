@@ -262,9 +262,13 @@ def test_a_chain_follows_the_class_to_its_table_row(services):
     with services.db.session() as session:
         links = [r for r in select_visible_relationships(session, Scope("client-a"))
                  if r["type"] == "CLASSIFIED_AS"]
+    # The link goes to the table node; its quote is only the row that lists the clause's index.
     assert links and all(r["evidence_status"] == "SOURCE_DEFINED" and r["usable_for_governing"]
-                         and nodes[r["target_id"]]["kind"] == "table_row"
-                         and r["evidence_quote"] == nodes[r["target_id"]]["clean_text"] for r in links)
+                         and nodes[r["target_id"]]["kind"] == "table"
+                         and r["evidence_quote"].startswith("203.")
+                         and "\n" not in r["evidence_quote"]
+                         and any(nodes[r["target_id"]]["clean_text"][row["start"] : row["end"]] == r["evidence_quote"]
+                                 for row in nodes[r["target_id"]]["table_json"]["rows"]) for r in links)
 
     def depends(step, p):
         if step == "classify_pair":
@@ -283,7 +287,9 @@ def test_a_chain_follows_the_class_to_its_table_row(services):
 def private_manual() -> bytes:
     w = Writer()
     w.text("Private Note, Version 1", gap=0)
+    w.text("1.1 Checklist", gap=28)
     w.text("Our stopping sight distance checklist should see Index 203.1.", gap=28)
+    w.text("1.2 Speeds", gap=28)
     w.text("Design speed notes follow the design speed table.", gap=28)
     return w.bytes()
 
@@ -361,7 +367,7 @@ def test_v5_section_9_fields_are_stored(services):
     nodes, clauses = read(services, PUBLIC_TENANT, doc["document_id"])
     assert run.started_at and run.finished_at
     assert all(n["section_text_hash"] and n["analysis_level"] == "full" for n in nodes)
-    assert any(n["row_key"] == "203.1" for n in nodes if n["kind"] == "table_row")
+    assert any(row["cells"][0] == "203.1" for n in nodes if n["kind"] == "table" for row in n["table_json"]["rows"])
     matched = [c for c in clauses if c["class_basis"] == "table_listing"]
     assert matched and all(c["class_source"].startswith("Table 9.1") and c["matched_subject"] for c in matched)
     assert any(c["modal_word"] == "shall" for c in matched)
@@ -470,3 +476,161 @@ def test_api(services, tenant):
         status = client.get(f"/runs/{run_id}", headers=token(services, tenant)).json()
         assert status["status"] == "complete", status
         assert client.get("/runs/not-a-uuid", headers=token(services, tenant)).status_code == 422
+
+
+def test_a_concept_over_three_pages_is_one_saved_node(services, tenant):
+    doc, _ = ingest(services, tenant)
+    nodes, _ = read(services, PUBLIC_TENANT, doc["document_id"])
+    concept = next(n for n in nodes if "Superelevation transitions should" in n["clean_text"])
+    assert (concept["kind"], concept["pdf_page"], concept["page_end"]) == ("concept", 1, 3)
+    assert "This page has text and carries no revision date." in concept["clean_text"]
+    # The heading is the concept's title, so it is not judged as a rule.
+    assert concept["clean_text"][:concept["heading_end"]].strip() == "203.4 Superelevation"
+
+
+def test_an_unusable_plan_stops_the_stage_and_saves_nothing(services, tenant):
+    services.llm = FakeLLM(lambda step, payload: "unparsable" if step == "plan_concepts" else None)
+    principal = Principal(tenant, "alice")
+    doc = register_document(services, principal, manual(), title="M", file_name="m.pdf", visibility="public")
+    with pytest.raises(RuntimeError, match="no valid concept plan"):
+        run_ingestion(services, Scope.for_user(principal), doc["run_id"])
+    assert read(services, PUBLIC_TENANT, doc["document_id"]) == ([], [])
+
+
+def plan_calls(services):
+    return [p["page_id"] for step, p in services.llm.calls if step == "plan_concepts"]
+
+
+def test_pages_planned_before_a_failure_are_not_asked_again(services, tenant):
+    broken = {"on": True}
+
+    def fail_last_page(step, payload):
+        if step == "plan_concepts" and payload["page_id"] == "p3" and broken["on"]:
+            return "unparsable"
+
+    services.llm = FakeLLM(fail_last_page)
+    principal = Principal(tenant, "alice")
+    doc = register_document(services, principal, manual(), title="M", file_name="m.pdf", visibility="public")
+    scope = Scope.for_user(principal)
+    with pytest.raises(RuntimeError, match="p3"):
+        run_ingestion(services, scope, doc["run_id"])
+    assert {"p1", "p2"} <= set(plan_calls(services))
+    with sql_connection(services) as conn:
+        saved = conn.execute("SELECT page_id FROM concept_plans ORDER BY page_id").fetchall()
+    assert [r["page_id"] for r in saved] == ["p1", "p2"]        # kept although the stage rolled back
+
+    broken["on"] = False
+    services.llm.calls.clear()
+    assert run_ingestion(services, scope, doc["run_id"]).status == "complete"
+    assert set(plan_calls(services)) == {"p3"}                  # only the page that had failed
+
+
+def test_a_later_failure_in_the_stage_does_not_ask_for_the_plan_again(services, tenant):
+    services.bm25.fail = True
+    principal = Principal(tenant, "alice")
+    doc = register_document(services, principal, manual(), title="M", file_name="m.pdf", visibility="public")
+    scope = Scope.for_user(principal)
+    with pytest.raises(ConnectionError):
+        run_ingestion(services, scope, doc["run_id"])
+    assert len(plan_calls(services)) == 3
+    services.bm25.fail = False
+    services.llm.calls.clear()
+    assert run_ingestion(services, scope, doc["run_id"]).status == "complete"
+    assert plan_calls(services) == []
+
+
+def test_the_saved_plan_is_only_reused_for_the_same_question(services, monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from uepp.ingestion.chains import plan_concepts
+    from uepp.ingestion.stages.stage2_segment import question_hash
+
+    models = services.config.models
+    ctx = SimpleNamespace(config=SimpleNamespace(models=models))
+    base = question_hash(ctx, {"page_id": "p1", "lines": "[0] a"})
+    assert question_hash(ctx, {"page_id": "p1", "lines": "[0] b"}) != base            # another page text
+    other_model = {**models, "tiers": {**models["tiers"], "mid": {**models["tiers"]["mid"], "model": "another"}}}
+    assert question_hash(SimpleNamespace(config=SimpleNamespace(models=other_model)),
+                         {"page_id": "p1", "lines": "[0] a"}) != base                  # another model
+    monkeypatch.setattr(plan_concepts, "STEP", replace(plan_concepts.STEP, system=plan_concepts.STEP.system + " "))
+    assert question_hash(ctx, {"page_id": "p1", "lines": "[0] a"}) != base            # other instructions
+
+
+def test_table_notes_are_saved_in_the_table_node_and_linked_to_their_rows(services, tenant):
+    from tests.fixtures.fakes import plan_page_with_notes
+
+    services.llm = FakeLLM(lambda step, payload: plan_page_with_notes(payload) if step == "plan_concepts" else None)
+    doc, run = ingest(services, tenant)
+    assert run.status == "complete"
+    nodes, _ = read(services, PUBLIC_TENANT, doc["document_id"])
+    assert not [n for n in nodes if n["kind"] == "footnote"]
+    table = next(n for n in nodes if "Local Facilities (1)" in n["clean_text"])
+    assert table["kind"] == "table" and table["table_label"] == "9.1A" and table["header_context"][0] == "Table 9.1A"
+    [note] = table["table_json"]["footnotes"]
+    assert note["rows"] == [0] and table["clean_text"][note["start"] : note["end"]] == note["text"]
+    assert note["text"] == "(1) Applies to new construction only."
+    assert not any("Applies to new construction" in n["clean_text"] for n in nodes if n["kind"] == "concept")
+
+
+def bad_request() -> Exception:
+    import httpx
+    import openai
+
+    request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    return openai.BadRequestError("something went wrong reading your request",
+                                  response=httpx.Response(400, request=request), body=None)
+
+
+def test_a_request_the_provider_rejects_is_a_gap_and_the_run_goes_on(services, tenant):
+    asked = []
+
+    def reject_first_node(step, payload):
+        if step == "extract_terms_from_node":
+            asked.append(payload["node_id"])
+            if payload["node_id"] == asked[0]:
+                raise bad_request()
+
+    services.llm = FakeLLM(reject_first_node)
+    doc, run = ingest(services, tenant)
+    assert (run.status, run.stage_done) == ("complete", "6")
+    assert asked.count(asked[0]) == 2   # asked once more before giving up
+    with services.db.session() as session:
+        gaps = select_run_gaps(session, PUBLIC_TENANT, run.run_id)
+    [gap] = [g for g in gaps if g["step"] == "extract_terms_from_node" and g["kind"] == "invalid_ai_output"]
+    assert gap["subject_id"] == asked[0] and "rejected the request" in gap["detail"]
+
+
+def test_a_rejected_request_that_works_on_the_second_try_leaves_no_gap(services, tenant):
+    tries = []
+
+    def reject_once(step, payload):
+        if step == "extract_terms_from_node" and not tries:
+            tries.append(payload["node_id"])
+            raise bad_request()
+
+    services.llm = FakeLLM(reject_once)
+    doc, run = ingest(services, tenant)
+    assert run.status == "complete"
+    with services.db.session() as session:
+        gaps = select_run_gaps(session, PUBLIC_TENANT, run.run_id)
+    assert not [g for g in gaps if g["step"] == "extract_terms_from_node" and g["kind"] == "invalid_ai_output"]
+
+
+def test_many_rejected_requests_stop_the_stage(services, tenant):
+    def reject_all(step, payload):
+        if step == "extract_terms_from_node":
+            raise bad_request()
+
+    services.llm = FakeLLM(reject_all)
+    principal = Principal(tenant, "alice")
+    doc = register_document(services, principal, manual(), title="M", file_name="m.pdf", visibility="public")
+    scope = Scope.for_user(principal)
+    with pytest.raises(RuntimeError, match="rejected 6 of 6"):
+        run_ingestion(services, scope, doc["run_id"])
+    with services.db.session() as session:
+        run = select_run(session, scope, doc["run_id"])
+    assert (run.status, run.failed_stage) == ("failed", "3a")
+    # Once the cause is fixed, the run resumes and finishes.
+    services.llm = FakeLLM()
+    assert run_ingestion(services, scope, doc["run_id"]).status == "complete"

@@ -21,7 +21,8 @@ NODE_COLUMNS = (
     SourceNode.printed_page, SourceNode.bbox, SourceNode.section_number, SourceNode.section_path,
     SourceNode.table_label, SourceNode.header_context, SourceNode.footnote_ids, SourceNode.cells,
     SourceNode.raw_text, SourceNode.clean_text, SourceNode.formatting, SourceNode.revision_date,
-    SourceNode.modal_words, SourceNode.explicit_references, SourceNode.role,
+    SourceNode.modal_words, SourceNode.explicit_references, SourceNode.role, SourceNode.page_end,
+    SourceNode.heading_end, SourceNode.table_json,
 )
 
 
@@ -35,7 +36,8 @@ def select_undated_pages(session: Session, tenant: str, document_id: str) -> lis
     """Pages that have nodes but no revision date (a skipped cover or contents page has no nodes)."""
     has_nodes = select(SourceNode.node_id).where(
         SourceNode.tenant_id == tenant, SourceNode.document_id == document_id,
-        SourceNode.pdf_page == DocumentPage.pdf_page).exists()
+        SourceNode.pdf_page <= DocumentPage.pdf_page,
+        func.coalesce(SourceNode.page_end, SourceNode.pdf_page) >= DocumentPage.pdf_page).exists()
     return fetch_all(session, (
         select(DocumentPage.__table__)
         .where(DocumentPage.tenant_id == tenant, DocumentPage.document_id == document_id,
@@ -82,9 +84,9 @@ def select_node_page(session: Session, scope: Scope, document_id: str, *, offset
         conditions.append(SourceNode.clean_text.icontains(text, autoescape=True))
     total = session.scalar(select(func.count()).select_from(SourceNode).where(*conditions)) or 0
     rows = fetch_all(session, (
-        select(SourceNode.node_id, SourceNode.ordinal, SourceNode.kind, SourceNode.pdf_page,
+        select(SourceNode.node_id, SourceNode.ordinal, SourceNode.kind, SourceNode.pdf_page, SourceNode.page_end,
                SourceNode.printed_page, SourceNode.section_number, SourceNode.role,
-               SourceNode.analysis_level, SourceNode.clean_text)
+               SourceNode.analysis_level, SourceNode.clean_text, SourceNode.table_json)
         .where(*conditions).order_by(SourceNode.ordinal).offset(offset).limit(limit)
     ))
     return total, rows

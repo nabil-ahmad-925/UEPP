@@ -3,9 +3,29 @@ import { useEffect, useState } from "react";
 import { useIngestion } from "@/components/IngestionProvider";
 import Pager from "@/components/Pager";
 import Spinner from "@/components/Spinner";
-import { NodePage, readJson } from "@/lib/api";
+import { NodePage, TableJson, readJson } from "@/lib/api";
 
-const KINDS = ["", "heading", "paragraph", "list_item", "table_row", "footnote"];
+const KINDS = ["", "concept", "table"];
+
+/** A table node drawn as a grid, with its caption above and its footnotes below. */
+function TableView({ table }: { table: TableJson }) {
+  return (
+    <div className="nodetable">
+      {table.caption && <div className="caption">{table.caption}</div>}
+      <table>
+        {table.header.some(Boolean) && (
+          <thead><tr>{table.header.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
+        )}
+        <tbody>
+          {table.rows.map((row, r) => (
+            <tr key={r}>{row.cells.map((c, i) => <td key={i}>{c}</td>)}</tr>
+          ))}
+        </tbody>
+      </table>
+      {table.footnotes.map((f, i) => <div key={i} className="muted footnote">{f.text}</div>)}
+    </div>
+  );
+}
 
 export default function SourceNodes() {
   const { docs: loaded } = useIngestion();
@@ -80,11 +100,11 @@ export default function SourceNodes() {
                 {page.nodes.map(n => (
                   <tr key={n.node_id} title={n.node_id}>
                     <td>{n.ordinal}</td>
-                    <td>{n.printed_page ?? n.pdf_page}</td>
+                    <td>{n.page_end && n.page_end > n.pdf_page ? `${n.pdf_page}–${n.page_end}` : (n.printed_page ?? n.pdf_page)}</td>
                     <td>{n.section_number ?? ""}</td>
                     <td>{n.kind}</td>
                     <td>{n.role ?? ""}</td>
-                    <td className="text">{n.clean_text}</td>
+                    <td className="text">{n.table_json ? <TableView table={n.table_json} /> : n.clean_text}</td>
                   </tr>
                 ))}
                 {page.nodes.length === 0 && <tr><td colSpan={6} className="muted">No nodes found.</td></tr>}

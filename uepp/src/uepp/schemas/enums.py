@@ -38,6 +38,10 @@ class GapKind(StrEnum):
     PAGE_DATE_INHERITED = "page_date_inherited"   # a date taken from the pages around it; check it if it matters
     PAGE_WITHOUT_TEXT = "page_without_text"
     PAGES_SKIPPED = "pages_skipped"
+    CONCEPT_END_MISMATCH = "concept_end_mismatch"       # the model's end line did not fit the next concept
+    LINES_BETWEEN_CONCEPTS = "lines_between_concepts"   # lines no planned concept holds; saved as their own node
+    TABLE_WITHOUT_LABEL = "table_without_label"
+    TABLE_WITHOUT_RULING = "table_without_ruling"       # rows in columns with no ruling lines; read as plain text
     AUTHORITY_MODEL_UNRESOLVED = "authority_model_unresolved"
     AUTHORITY_CROSS_CHECK_FAILED = "authority_cross_check_failed"
 
@@ -51,6 +55,8 @@ class NodeKind(StrEnum):
     TABLE_CAPTION = "table_caption"
     TABLE_ROW = "table_row"
     FOOTNOTE = "footnote"
+    CONCEPT = "concept"     # one concept as the planning model marked it; may run over several pages
+    TABLE = "table"         # one whole table with its rows and footnotes; the table itself is in table_json
 
 
 class ExtractionMethod(StrEnum):

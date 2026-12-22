@@ -151,3 +151,28 @@ def test_ppm_formatting_that_contradicts_the_word_is_unresolved():
     text = "The list should be shown."
     result = run([node("n", text, "2-3.5", bold=[text])], ppm(True))[text]
     assert result["class_status"] == "UNRESOLVED" and "mismatch" in result["unresolved_reason"]
+
+
+def hdm_2020():
+    """The rules as the HDM states them: "should" in underlined type, and plain "should", "may", "can"."""
+    return {"status": "RESOLVED", "unresolved_reason": None, "methods": [
+        method("formatting", "Boldface Standards", formatting="bold"),
+        method("words", "Boldface Standards", formatting="bold", words=["shall"]),
+        method("formatting", "Underlined Standards", formatting="underline"),
+        method("words", "Underlined Standards", formatting="underline", words=["should"]),
+        method("words", "Permissive Standards", words=["should", "may", "can"]),
+        method("words", "Procedures by others", words=["will"]),
+    ]}
+
+
+@pytest.mark.parametrize("underlined, expected", [(True, "Underlined Standards"), (False, "Permissive Standards")])
+def test_the_clause_formatting_settles_a_word_two_classes_share(underlined, expected):
+    text = "Shoulders should be 8 feet wide."
+    result = run([node("n", text, "302.1", underline=[text] if underlined else [])], hdm_2020())[text]
+    assert result["requirement_class"] == expected and result["class_status"] == "SOURCE_DEFINED"
+
+
+def test_two_plain_word_rules_still_conflict():
+    text = "The district should notify the agency, which will review it."
+    result = run([node("n", text, "302.1")], hdm_2020())[text]
+    assert result["class_status"] == "UNRESOLVED" and "conflicting word rules" in result["unresolved_reason"]

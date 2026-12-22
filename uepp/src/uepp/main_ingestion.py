@@ -14,7 +14,7 @@ from uepp.services.ingestion_service import build_services
 def create_app(services: Services | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        configure_logging()
+        configure_logging(None if services else get_settings().log_file)
         configure_tracing()
         app.state.services = services or build_services(get_settings())
         try:

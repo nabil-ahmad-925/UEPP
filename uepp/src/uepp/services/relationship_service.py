@@ -5,8 +5,10 @@ from itertools import combinations
 
 from uepp.core.ids import make_id
 from uepp.core.tracing import traceable
+from uepp.patterns import LABEL
+from uepp.services.classification_service import row_text
 from uepp.services.quotes import normalize_label, quote_in
-from uepp.services.text_service import split_clauses
+from uepp.services.text_service import split_clauses, table_parts
 
 TOPICAL = "RELATED_TOPIC"
 GOVERNING = ("SOURCE_DEFINED", "EVIDENCE_SUPPORTED_INFERENCE")
@@ -22,12 +24,42 @@ def _is_contents_line(text: str) -> bool:
     return bool(re.search(r"\.{5}", text))  # dotted leaders: "Figure 62.2 Types of Structures ..... 60-3"
 
 
-def _self_named(node: dict) -> tuple[str, str] | None:
-    """(kind, label) when a heading or caption is itself the topic, figure or chapter it names."""
-    if node["kind"] not in ("heading", "table_caption") or _is_contents_line(node["clean_text"]):
-        return None  # contents lines point at the real heading
-    match = _SELF_NAMED.match(node["clean_text"])
-    return (match[1].lower(), normalize_label(match[2])) if match else None
+def _headings_of(node: dict) -> str:
+    """The text that heads a node: a heading or caption node, or the heading part at the start of a concept."""
+    if node["kind"] in ("heading", "table_caption"):
+        return node["clean_text"]
+    if node["kind"] == "concept" and node.get("heading_end"):
+        return node["clean_text"][: node["heading_end"]]
+    return ""
+
+
+def _self_named(node: dict) -> list[tuple[str, str]]:
+    """(kind, label) for every topic, figure or chapter a node's heading names itself as.
+
+    A concept can start with several headings ("CHAPTER 10 – … Topic 11 – … 11.1 …"); each one counts.
+    """
+    text = _headings_of(node)
+    if not text or _is_contents_line(text):
+        return []   # contents lines point at the real heading
+    found = []
+    for start in [0] + [m.start() for m in re.finditer(r"\s(?=(?:Topic|Figure|Chapter)\s)", text, re.IGNORECASE)]:
+        if match := _SELF_NAMED.match(text[start:]):
+            found.append((match[1].lower(), normalize_label(match[2])))
+    return found
+
+
+_CAPTION_LINE = re.compile(rf"^\s*(Figure|Table)\s+({LABEL})(?![\w.])", re.IGNORECASE)
+
+
+def _captions_in(node: dict) -> list[tuple[str, str]]:
+    """(kind, label) of every figure or table caption printed on its own line inside a concept."""
+    if node["kind"] != "concept":
+        return []
+    found = []
+    for line in (node.get("raw_text") or "").split("\n"):
+        if (match := _CAPTION_LINE.match(line)) and not _is_contents_line(line):
+            found.append((match[1].lower(), normalize_label(match[2])))
+    return found
 
 
 def _targets(nodes: list[dict]) -> dict[tuple[str, str, str], str]:
@@ -35,14 +67,23 @@ def _targets(nodes: list[dict]) -> dict[tuple[str, str, str], str]:
     found: dict[tuple[str, str, str], tuple[int, str]] = {}
     for node in nodes:
         keys = []
-        if node["section_number"] and node["kind"] != "table_row":
+        if node["section_number"] and node["kind"] not in ("table_row", "table"):
             # Prefer the first substantive node of a section over its heading.
             rank = 1 if node["kind"] == "heading" else 0
             keys.append((("section", normalize_label(node["section_number"])), rank))
-        if node["table_label"] and node["kind"] in ("table_caption", "table_row"):
-            keys.append((("table", node["table_label"]), 0 if node["kind"] == "table_caption" else 1))
-        if named := _self_named(node):
+            # A section whose heading was joined to its first sub-section has no node of its own:
+            # its pointer goes to the first node under it.
+            for step in (node.get("section_path") or [])[:-1]:
+                if step.get("number"):
+                    keys.append((("section", normalize_label(step["number"])), 2))
+        if node["table_label"] and node["kind"] in ("table_caption", "table_row", "table"):
+            keys.append((("table", node["table_label"]), 1 if node["kind"] == "table_row" else 0))
+        for named in _self_named(node):
             keys.append((named, 0))
+        # A figure is a picture with a caption line inside a concept: the concept is where the pointer leads.
+        # A table caption line counts too, after the table's own rows.
+        for kind, label in _captions_in(node):
+            keys.append(((kind, label), 0 if kind == "figure" else 2))
         for (kind, label), rank in keys:
             key = (node["document_id"], kind, label)
             if key not in found or rank < found[key][0]:
@@ -90,15 +131,24 @@ def resolve_references(nodes: list[dict], documents: list[dict], run_document: s
         if own != run_document and run_document not in named:
             continue
         for ref in node["explicit_references"]:
+            if ref.get("start") is not None and ref["start"] < (node.get("heading_end") or 0):
+                continue  # "Topic 11 – Organization" at the head of a concept is its title, not a pointer
             # A chapter is a chapter heading when there is one, otherwise the section with that number.
             label = normalize_label(ref["label"])
             hits = set()
             for d in named or [own]:
-                for kind in ("chapter", "section") if ref["kind"] == "chapter" else (ref["kind"],):
-                    if (d, kind, label) in targets:
-                        hits.add(targets[d, kind, label])
+                # A chapter or topic without a heading of that name is the section with that number.
+                for kind in (ref["kind"], "section") if ref["kind"] in ("chapter", "topic") else (ref["kind"],):
+                    # "613.3(5)" is a numbered item inside the 613.3 concept when it has no node of its own.
+                    key = next((k for k in (_with_parents(label) if kind == "section" else [label])
+                                if (d, kind, k) in targets), None)
+                    if key is not None:
+                        hits.add(targets[d, kind, key])
                         break
+            inside = node["node_id"] in hits
             hits.discard(node["node_id"])
+            if inside and not hits:
+                continue  # it points at a figure or item inside its own concept: found, and no link is needed
             if len(hits) == 1:
                 links.append({"from": node["node_id"], "to": hits.pop(), "text": ref["text"], "label": ref["label"]})
             elif own == run_document and normalize_label(ref["label"]) != normalize_label(node["section_number"] or ""):
@@ -107,10 +157,54 @@ def resolve_references(nodes: list[dict], documents: list[dict], run_document: s
     return links, unresolved
 
 
+def _with_parents(label: str) -> list[str]:
+    """'701.2(3)(E)' -> itself, '701.2(3)', '701.2'. Only bracketed items are stripped."""
+    chain = [label]
+    while chain[-1].endswith(")") and "(" in chain[-1]:
+        chain.append(chain[-1][: chain[-1].rfind("(")])
+    return chain
+
+
 def _parent_section(number: str) -> str:
     if number.endswith(")"):
         return number[: number.rfind("(")]
     return number.rsplit(".", 1)[0] if "." in number else ""
+
+
+_NOT_A_CONCEPT = ("heading", "table_row", "table_caption", "footnote", "table")
+
+
+def add_neighbour_signals(nodes: list[dict], config: dict, pair) -> None:
+    """A section is mostly one node, so "same section" has little to pair. These two signals pair what sits next to it:
+    a concept with the next one under the same parent section, and a table with the concept that holds it.
+    They use the "structure" signal, so they count as much as the others and need no new weight."""
+    siblings: dict[tuple[str, str], str] = {}     # (document, parent section) -> the concept before this one
+    holder: dict[tuple[str, str], str] = {}       # (document, section) -> the latest concept of that section
+    taken: dict[tuple[str, str | None], int] = defaultdict(int)
+    for node in sorted(nodes, key=lambda n: (n["document_id"], n["ordinal"])):
+        number, document = node["section_number"], node["document_id"]
+        if not number:
+            continue
+        if node["kind"] == "table":
+            concept = holder.get((document, number))
+            if concept and config.get("tables_in_section", True):
+                if (found := pair(node["node_id"], concept)) is not None:
+                    found.setdefault("structure", "table_in_section")
+        elif node["kind"] == "table_row":
+            concept = holder.get((document, number))
+            key = (concept or "", node["table_label"])
+            if concept and taken[key] < config.get("table_rows_per_section", 0):
+                taken[key] += 1
+                if (found := pair(node["node_id"], concept)) is not None:
+                    found.setdefault("structure", "table_in_section")
+        elif node["kind"] not in _NOT_A_CONCEPT:
+            holder[(document, number)] = node["node_id"]
+            parent = _parent_section(number)
+            if parent and config.get("sibling_sections", True):
+                if before := siblings.get((document, parent)):
+                    if (found := pair(before, node["node_id"])) is not None:
+                        found.setdefault("structure", "sibling_section")
+                siblings[(document, parent)] = node["node_id"]
 
 
 @traceable
@@ -152,8 +246,9 @@ def generate_candidate_pairs(nodes: list[dict], run_document: str, links: list[d
                 found["structure"] = "table_footnote"
     sections: dict[tuple[str, str], list[str]] = defaultdict(list)
     for node in sorted(nodes, key=lambda n: (n["document_id"], n["ordinal"])):
-        if node["section_number"] and node["kind"] not in ("heading", "table_row", "table_caption"):
+        if node["section_number"] and node["kind"] not in ("heading", "table_row", "table_caption", "table"):
             sections[node["document_id"], node["section_number"]].append(node["node_id"])
+    add_neighbour_signals(nodes, config, pair)
     limit = config["max_nodes_per_section"]
     for (document, number), members_of in sections.items():
         same = list(combinations(members_of[:limit], 2))
@@ -299,6 +394,12 @@ def finish(relationship: dict, verification: dict | None) -> dict:
 def reference_quote(node: dict, reference_text: str) -> str:
     """The sentence (or table row) of the source that contains the written pointer."""
     text = node["clean_text"]
+    if node["kind"] == "table":
+        position = text.find(reference_text)
+        for start, end in table_parts(node):
+            if start <= position < end:
+                return text[start:end]
+        return text
     if node["kind"] != "table_row":
         position = text.find(reference_text)
         for start, end in split_clauses(text):
@@ -351,7 +452,8 @@ def classification_links(run_document: dict, clauses: list[dict], nodes: dict[st
         if row and clause["class_basis"] == "table_listing" and clause["node_id"] != row:
             found.setdefault((clause["node_id"], row), clause)
     return [build_relationship(
-        run_document, "CLASSIFIED_AS", nodes[source], nodes[target], nodes[target], nodes[target]["clean_text"],
+        run_document, "CLASSIFIED_AS", nodes[source], nodes[target], nodes[target],
+        row_text(nodes[target], c["matched_index"]),
         "explicit_wording",
         justification=(f"Table {c['matched_table']} lists index {c['matched_index']} "
                        f"{c['matched_subject']!r}, which gives the clause the class {c['requirement_class']!r}."),

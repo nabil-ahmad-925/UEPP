@@ -1,15 +1,9 @@
 """PDF extraction (steps 5 to 7): styled lines, ruled tables, underlines, page numbers and dates."""
-import re
-
 import pymupdf
 
 from uepp.core.tracing import traceable
-from uepp.patterns import DATE
 from uepp.schemas.ingestion import Char, Grid, Line, Page
-
-_PRINTED = [re.compile(r"(?i)\bpage\s+(\d{1,4}(?:-\d{1,4})?)\b"),
-            re.compile(r"(?<![\d/.\-])(\d{1,4}-\d{1,4})(?![\d/\-])"),
-            re.compile(r"^\s*(\d{1,4})\s*$")]
+from uepp.services.page_text_service import page_date, printed_page
 
 
 def _segments(page: pymupdf.Page, thickness: float) -> tuple[list, list]:
@@ -170,7 +164,7 @@ def _repeated_margins(texts: list[list[tuple[str, float]]], height: float, layou
     found: list[set[int]] = [set() for _ in texts]
     if len(texts) < needed:
         return found
-    key = lambda text: " ".join(re.sub(r"\d+", "", text).lower().split())
+    key = lambda text: " ".join("".join(c for c in text if not c.isdigit()).lower().split())
     keyed = [[(key(t), y) for t, y in page] for page in texts]
     where: dict[str, list[tuple[int, float]]] = {}      # line text -> (page, height) for every page it is on
     for number, page in enumerate(keyed):
@@ -239,21 +233,6 @@ def extract_pages(pdf: bytes, config: dict) -> list[Page]:
                 pdf_page=number, width=page.rect.width, height=height,
                 lines=[l for i, l in enumerate(body) if i not in in_table],
                 margin_lines=margins, tables=tables, raw_text=page.get_text("text"),
-                printed_page=_printed_page(margins), revision_date=_page_date(margins),
+                printed_page=printed_page(margins), revision_date=page_date(margins),
             ))
     return pages
-
-
-def _page_date(margins: list[str]) -> str | None:
-    for text in margins:
-        if match := DATE.search(text):
-            return match.group()
-    return None
-
-
-def _printed_page(margins: list[str]) -> str | None:
-    for pattern in _PRINTED:
-        for text in margins:
-            if match := pattern.search(DATE.sub(" ", text)):
-                return match.group(1)
-    return None

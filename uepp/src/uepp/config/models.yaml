@@ -1,6 +1,7 @@
 # Tiers are a starting proposal (brief section 6); tune in M3.
 provider: openai
-batch_concurrency: 64        # questions asked at the same time; lower it if the provider returns 429
+batch_concurrency: 60      # questions asked at the same time; lower it if the provider returns 429
+max_rejected_share: 0.05   # a step stops when the provider rejects more of its requests than this (at least 3)
 role_batch_size: 20          # nodes per role-classification call; 1 asks one node at a time
 # Concepts stage: items per call; 1 asks one item at a time. Batching saves tokens, not time.
 name_batch_size: 1           # term groups named per call; 10 saves tokens but is slower
@@ -11,6 +12,7 @@ tiers:
   mid:    {model: gpt-6.1-terra,   fallback: strong, timeout_s: 120, max_tokens: 12000}
   strong: {model: gpt-6.1-sol,     fallback: null,   timeout_s: 300, max_tokens: 16000}
 steps:
+  plan_concepts: mid           # where each concept starts and ends: line numbers only
   classify_node_role: small
   classify_node_roles: small   # the batched form of classify_node_role
   check_rule_wording: mid

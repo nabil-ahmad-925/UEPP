@@ -67,6 +67,10 @@ th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid #f0f1f3; 
 th { background: #f9fafb; color: #4b5563; font-weight: 600; }
 tr:last-child td { border-bottom: 0; }
 td.text { min-width: 420px; }
+.nodetable table { font-size: 13px; border: 1px solid #e5e7eb; }
+.nodetable th, .nodetable td { padding: 4px 8px; border: 1px solid #e5e7eb; }
+.nodetable .caption { font-weight: 600; margin-bottom: 4px; }
+.nodetable .footnote { font-size: 13px; margin-top: 4px; }
 
 .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 16px 0; }
 .pager .range { color: #6b7280; margin-right: auto; }
