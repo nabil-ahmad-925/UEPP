@@ -1,10 +1,12 @@
 # Tiers are a starting proposal (brief section 6); tune in M3.
 provider: openai
 batch_concurrency: 60      # questions asked at the same time; lower it if the provider returns 429
+answer_cache: true         # reuse a valid answer to exactly the same question (re-ingesting a file); see ingestion/answer_cache.py
 max_rejected_share: 0.05   # a step stops when the provider rejects more of its requests than this (at least 3)
 role_batch_size: 20          # nodes per role-classification call; 1 asks one node at a time
 # Concepts stage: items per call; 1 asks one item at a time. Batching saves tokens, not time.
-name_batch_size: 1           # term groups named per call; 10 saves tokens but is slower
+name_batch_size: 1           # term groups named per call; 10 saved only 5% on 200 PPM groups and is slower
+wording_batch_size: 1        # sentences per check_rule_wording call (see the step's tier below)
 relation_batch_size: 1       # pairs compared per call; at 10, 25 of 136 answers differed (9 when simply repeated)
 verify_batch_size: 1         # links verified per call; at 10 the check passed more links, so keep it at 1
 tiers:
@@ -15,7 +17,8 @@ steps:
   plan_concepts: mid           # where each concept starts and ends: line numbers only
   classify_node_role: small
   classify_node_roles: small   # the batched form of classify_node_role
-  check_rule_wording: mid
+  check_rule_wording: small    # tested on 300 PPM sentences: 1% differ from mid (0.3% between two mid runs), 89% cheaper
+  check_rule_wordings: small   # the batched form; off (wording_batch_size: 1): batches of 20 on small dropped 5 of 300 real rules
   extract_terms_from_node: small
   tag_node_with_concepts: small
   propose_canonical_names: mid

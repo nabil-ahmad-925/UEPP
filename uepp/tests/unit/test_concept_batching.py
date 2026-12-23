@@ -14,7 +14,9 @@ def payload(i):
 
 
 def ask(llm, payloads, size):
-    ctx = StageContext(SimpleNamespace(llm=llm, config=AppConfig()), {}, None, "3a")
+    config = AppConfig()
+    config.models = {**config.models, "answer_cache": False}   # no database here
+    ctx = StageContext(SimpleNamespace(llm=llm, config=config), {}, None, "3a")
     return ctx, ask_in_batches(ctx, names.STEP, names.BATCH_STEP, payloads, "group_id", size)
 
 

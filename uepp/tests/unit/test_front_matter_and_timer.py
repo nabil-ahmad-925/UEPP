@@ -205,6 +205,21 @@ def test_the_stage_trace_is_named_after_the_manual():
     def ctx(**doc):
         return SimpleNamespace(document={"document_id": "d1", **doc}, stage="3a")
 
-    assert trace_name(ctx(title="HDMcombined.pdf", short_name="Highway Design Manual")) == \
-        "Highway Design Manual · 3a concepts"
-    assert trace_name(ctx(title="HDMcombined.pdf", short_name=None)) == "HDMcombined.pdf · 3a concepts"
+    assert trace_name(ctx(title="HDMcombined.pdf", short_name="HDM")) == "HDM_concepts"
+    assert trace_name(ctx(title="HDMcombined 882025 (2).pdf", short_name=None)) == "HDMcombined 882025 (2)_concepts"
+
+
+def test_a_stage_sends_at_most_25_ai_questions_to_langsmith_across_all_its_steps():
+    from types import SimpleNamespace
+    from uepp.ingestion.context import StageContext
+
+    config = SimpleNamespace(ingestion={"tracing": {"ai_calls_per_stage": 25}})
+    ctx = StageContext(SimpleNamespace(config=config), {}, None, "2")
+    assert [ctx.take_trace_slots(n) for n in (10, 977, 4835, 1)] == [10, 15, 0, 0]
+
+
+def test_polling_the_run_status_makes_no_langsmith_trace():
+    from uepp.services import ingestion_service
+
+    for polled in (ingestion_service.run_status, ingestion_service.latest_run):
+        assert not hasattr(polled, "__wrapped__"), f"{polled.__name__} is traced"

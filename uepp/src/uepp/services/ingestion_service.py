@@ -10,7 +10,6 @@ from uepp.core.errors import Conflict, NotFound
 from uepp.core.logging import get_logger
 from uepp.core.storage import build_storage
 from uepp.core.tenant import Scope
-from uepp.core.tracing import traceable
 from uepp.ingestion.context import Services
 from uepp.ingestion.runner import run_ingestion
 from uepp.llm.embeddings import build_embedder
@@ -31,7 +30,7 @@ def build_services(settings: Settings) -> Services:
     )
 
 
-@traceable
+# Not traced: the upload page polls these every few seconds, and each call would be a LangSmith trace.
 def latest_run(services: Services, scope: Scope, document_id: str) -> IngestionRun:
     with services.db.session() as session:
         run = select_latest_run(session, scope, document_id)
@@ -52,7 +51,7 @@ def public_error(error: str | None) -> str | None:
     return f"{error.split(':', 1)[0]} (details are in the server log)" if error else None
 
 
-@traceable
+# Not traced either: polled, like latest_run.
 def run_status(services: Services, scope: Scope, run_id: str) -> dict:
     with services.db.session() as session:
         run = select_run(session, scope, run_id)

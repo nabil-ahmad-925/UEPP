@@ -43,7 +43,7 @@ def services(database_url, tmp_path):
     import psycopg
 
     with psycopg.connect(database_url) as conn:
-        conn.execute("TRUNCATE documents, concepts CASCADE")
+        conn.execute("TRUNCATE documents, concepts, ai_answer_cache CASCADE")
     settings = Settings(_env_file=None, database_url=database_url, storage_dir=tmp_path,
                         supabase_jwt_secret="test-secret-that-is-long-enough-32b", supabase_jwks_url=None)
     app = Services(settings=settings, config=AppConfig(), db=Database(database_url, 4),

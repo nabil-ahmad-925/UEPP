@@ -120,7 +120,7 @@ def condition(item_id, parent=None, *, op=None, role="item", fact=None, source=N
             **{k: v or "" for k, v in text.items()}}
 
 
-BATCHES = {"classify_group_relations": "classify_group_relation",
+BATCHES = {"classify_group_relations": "classify_group_relation", "check_rule_wordings": "check_rule_wording",
            "propose_canonical_names_batch": "propose_canonical_names",
            "verify_relationships_reasoning": "verify_relationship_reasoning"}
 

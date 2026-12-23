@@ -357,3 +357,16 @@ class ConceptPlan(TenantRow, Base):
     page_id: Mapped[str]
     question_hash: Mapped[str]
     answer: Mapped[dict] = mapped_column(JSON)
+
+
+class AIAnswer(Base):
+    """A valid AI answer, reused for exactly the same question (see ingestion/answer_cache.py)."""
+    __tablename__ = "ai_answer_cache"
+
+    cache_key: Mapped[str] = mapped_column(primary_key=True)
+    tenant_id: Mapped[str]
+    document_id: Mapped[str] = mapped_column(UUID)
+    step: Mapped[str]
+    model: Mapped[str]
+    answer: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(TIME, server_default=func.now())

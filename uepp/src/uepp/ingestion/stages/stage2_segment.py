@@ -12,6 +12,7 @@ from uepp.core.ids import make_id, sha256_bytes
 from uepp.core.tracing import traceable
 from uepp.core.tenant import ownership
 from uepp.ingestion.chains.base import StepResult
+from uepp.ingestion.batching import ask_in_batches
 from uepp.ingestion.chains import check_rule_wording, classify_node_role, discover_authority_model, plan_concepts
 from uepp.ingestion.batching import chunked
 from uepp.ingestion.context import StageContext
@@ -339,7 +340,8 @@ def classify_clauses(ctx: StageContext, nodes: list[dict], authority: dict) -> l
 def check_wording(ctx: StageContext, nodes: list[dict], clauses: list[dict]) -> list[dict]:
     """A key word such as "may" also appears in plain description. Without a valid answer the class stays."""
     payloads = classification.rule_wording_payloads(clauses, nodes)
-    results = ctx.ask_ai(check_rule_wording.STEP, payloads, "item_id")
+    results = ask_in_batches(ctx, check_rule_wording.STEP, check_rule_wording.BATCH_STEP, payloads, "item_id",
+                             ctx.config.models.get("wording_batch_size", 1))
     not_rules = {r.output.item_id: r.output.reason for r in results if r.output and not r.output.is_rule}
     return classification.drop_non_rules(clauses, not_rules)
 

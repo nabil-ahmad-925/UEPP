@@ -37,7 +37,8 @@ skip_pages:                       # pages that make no nodes (their text stays i
   blank_phrases: [intentionally left blank]
   blank_max_chars: 120
 tracing:
-  ai_calls_per_step: 25         # AI questions per step sent to LangSmith; the rest run untraced (trace run limit)
+  ai_calls_per_stage: 25        # AI questions per stage sent to LangSmith, first come first served; the rest
+                                # run untraced, and their tokens still go on the stage trace so its cost is complete
 underline:
   max_above_baseline: 0.5
   max_below_bbox: 2.5

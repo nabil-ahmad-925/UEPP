@@ -15,7 +15,7 @@ def make_nodes(count, headings=0):
 
 def make_ctx(llm, batch_size):
     config = AppConfig()
-    config.models = {**config.models, "role_batch_size": batch_size}
+    config.models = {**config.models, "role_batch_size": batch_size, "answer_cache": False}   # no database here
     return StageContext(SimpleNamespace(llm=llm, config=config), {}, None, "2")
 
 

@@ -53,6 +53,7 @@ class StepResult:
     rejected: bool = False     # the provider refused the request itself; no answer was given
     usage: dict = field(default_factory=dict)   # model -> tokens, all attempts together
     traced: bool = True        # sent to LangSmith; the stage trace gets the tokens of the others
+    reused: bool = False       # a saved answer to the same question (ingestion/answer_cache.py); no AI call
 
 
 def require(condition: object, message: str) -> None:

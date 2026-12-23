@@ -121,12 +121,14 @@ def run_stage(ctx: StageContext) -> None:
 
 
 def document_name(document: dict) -> str:
-    return document.get("short_name") or document.get("title") or str(document.get("document_id"))
+    """The manual's short name, else its title without the .pdf."""
+    name = document.get("short_name") or document.get("title") or str(document.get("document_id"))
+    return name[:-4] if name.lower().endswith(".pdf") else name
 
 
 def trace_name(ctx: StageContext) -> str:
-    """The stage trace's name in LangSmith, e.g. "Highway Design Manual · 3a concepts"."""
-    return f"{document_name(ctx.document)} · {ctx.stage} {STAGE_NAMES.get(ctx.stage, '')}".strip()
+    """The stage trace's name in LangSmith: <manual>_<stage>, e.g. "HDM_concepts"."""
+    return f"{document_name(ctx.document)}_{STAGE_NAMES.get(ctx.stage, ctx.stage)}"
 
 
 def dispatch_stage(ctx: StageContext) -> None:
